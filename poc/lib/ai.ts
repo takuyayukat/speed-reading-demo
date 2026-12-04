@@ -55,15 +55,31 @@ export async function timed<T>(
   }
 }
 
-/** Language options in the shape used by both availability() and create() (design.md §3.3). */
+const unique = (xs: readonly string[]): string[] => [...new Set(xs)];
+
+/**
+ * Language options in the shape used by both availability() and create() (design.md §3.3).
+ * Duplicates are removed (e.g. learn=en / explain=ja -> ['en', 'ja'], not ['en', 'ja', 'en']).
+ */
 export function textLanguageOptions(
-  inputs: string[],
-  outputs: string[],
+  inputs: readonly string[],
+  outputs: readonly string[],
 ): LanguageModelCreateCoreOptions {
   return {
-    expectedInputs: [{ type: 'text', languages: inputs }],
-    expectedOutputs: [{ type: 'text', languages: outputs }],
+    expectedInputs: [{ type: 'text', languages: unique(inputs) }],
+    expectedOutputs: [{ type: 'text', languages: unique(outputs) }],
   };
+}
+
+/** Audio input options. The same object is used for availability() and create() (design.md §3.1). */
+export const AUDIO_INPUT_OPTIONS: LanguageModelCreateCoreOptions = {
+  expectedInputs: [{ type: 'audio' }, { type: 'text', languages: ['en'] }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }],
+};
+
+/** Combines the user's abort signal with a per-call timeout (rejects with TimeoutError). */
+export function withTimeout(signal: AbortSignal, ms: number): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 }
 
 export interface StreamResult {
@@ -74,8 +90,9 @@ export interface StreamResult {
 }
 
 /**
- * Consumes promptStreaming(). Chrome emits deltas; if a chunk starts with the accumulated text
- * (older cumulative behaviour) it is treated as a replacement.
+ * Consumes promptStreaming(). Chrome emits deltas, so chunks are always appended
+ * (guessing "cumulative" chunks by prefix would drop text when a delta happens to start
+ * with the text so far).
  */
 export async function streamPrompt(
   session: LMSession,
@@ -94,7 +111,7 @@ export async function streamPrompt(
     if (done) break;
     if (firstChunkMs === null) firstChunkMs = round(now() - start);
     chunks += 1;
-    text = text.length > 0 && value.startsWith(text) ? value : text + value;
+    text += value;
     onChunk?.(text);
   }
   return { text, firstChunkMs, totalMs: round(now() - start), chunks };
@@ -118,6 +135,20 @@ export async function createIfAvailable(
 
 export const NOT_DOWNLOADED_REASON =
   'model not available yet (press the "AI を準備する" button first; PoCs never start a download)';
+
+/** Skip reason matching the availability state (unavailable != "press the prepare button"). */
+export function skipReason(availability: Availability | string): string {
+  switch (availability) {
+    case 'unavailable':
+      return 'unavailable: this combination (device / language / input type) is not supported';
+    case 'downloadable':
+      return `downloadable: ${NOT_DOWNLOADED_REASON}`;
+    case 'downloading':
+      return 'downloading: the model download is in progress; wait and run again';
+    default:
+      return `not available (${availability})`;
+  }
+}
 
 /** Explicit user action: download (if needed) and create a session, reporting progress 0..1. */
 export async function prepareModel(

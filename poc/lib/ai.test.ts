@@ -4,8 +4,11 @@ import {
   errorInfo,
   getLanguageModel,
   prepareModel,
+  skipReason,
   streamPrompt,
+  textLanguageOptions,
   timed,
+  withTimeout,
 } from './ai';
 import { buildCandidates, probeLanguages, supportedFrom, toPrimaryLanguages } from './languages';
 import { createMockLM, steppingClock } from './testing/mock-lm';
@@ -45,6 +48,38 @@ describe('streamPrompt', () => {
     expect(r.chunks).toBe(2);
     expect(r.firstChunkMs).toBe(10);
     expect(seen).toEqual(['hello ', 'hello world']);
+  });
+
+  it('appends a delta that happens to start with the text so far', async () => {
+    const session = await createMockLM({
+      respond: () => 'ははい',
+      chunk: () => ['は', 'はい'],
+    }).create();
+    expect((await streamPrompt(session, 'x', {})).text).toBe('ははい');
+  });
+});
+
+describe('textLanguageOptions / skipReason / withTimeout', () => {
+  it('removes duplicate languages', () => {
+    expect(textLanguageOptions(['en', 'ja', 'en'], ['ja', 'ja'])).toEqual({
+      expectedInputs: [{ type: 'text', languages: ['en', 'ja'] }],
+      expectedOutputs: [{ type: 'text', languages: ['ja'] }],
+    });
+  });
+  it('gives a reason per availability state', () => {
+    expect(skipReason('unavailable')).toMatch(/not supported/);
+    expect(skipReason('downloadable')).toMatch(/AI を準備する/);
+    expect(skipReason('downloading')).toMatch(/in progress/);
+  });
+  it('aborts with TimeoutError after the timeout, or with the user reason', async () => {
+    const s = withTimeout(new AbortController().signal, 10);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(s.aborted).toBe(true);
+    expect((s.reason as Error).name).toBe('TimeoutError');
+    const ac = new AbortController();
+    const u = withTimeout(ac.signal, 10000);
+    ac.abort(new DOMException('stop', 'AbortError'));
+    expect((u.reason as Error).name).toBe('AbortError');
   });
 });
 

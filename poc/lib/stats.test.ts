@@ -44,5 +44,26 @@ describe('startFrameRecorder', () => {
     expect(stats.count).toBe(3);
     expect(stats.max).toBe(68);
     expect(cancelled).toHaveLength(1);
+    expect(stats.excludedHidden).toBe(0);
+    expect(stats.hiddenDuringRun).toBe(false);
+  });
+
+  it('drops the interval that spans a hidden period', () => {
+    const queue: ((t: number) => void)[] = [];
+    const rec = startFrameRecorder(
+      (cb) => queue.push(cb),
+      () => {},
+    );
+    queue.shift()?.(0);
+    queue.shift()?.(16);
+    rec.markHidden();
+    queue.shift()?.(5000); // tab came back after 5 s
+    queue.shift()?.(5016);
+    const stats = rec.stop();
+    expect(stats.count).toBe(2);
+    expect(stats.max).toBe(16);
+    expect(stats.over100ms).toBe(0);
+    expect(stats.excludedHidden).toBe(1);
+    expect(stats.hiddenDuringRun).toBe(true);
   });
 });

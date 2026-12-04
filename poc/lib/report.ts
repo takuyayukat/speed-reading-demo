@@ -7,6 +7,7 @@ export interface PocResult {
   status: 'ok' | 'error' | 'skipped' | 'aborted';
   startedAt: string;
   durationMs: number;
+  /** On error / abort this holds the partial data collected so far. */
   data?: unknown;
   error?: ErrorInfo;
 }
@@ -16,6 +17,10 @@ export interface Report {
   schemaVersion: 1;
   appVersion: string;
   generatedAt: string;
+  /** User's self-declaration (e.g. "no chrome://flags changed"); the page cannot detect flags. */
+  declarations: Record<string, boolean>;
+  /** Model availability checked when the report was last refreshed. */
+  modelAvailability: unknown;
   environment: unknown;
   results: Partial<Record<PocId, PocResult>>;
   notRun: PocId[];
@@ -26,6 +31,8 @@ export function buildReport(args: {
   generatedAt: Date;
   environment: unknown;
   results: Partial<Record<PocId, PocResult>>;
+  declarations?: Record<string, boolean>;
+  modelAvailability?: unknown;
 }): Report {
   const results: Partial<Record<PocId, PocResult>> = {};
   for (const id of POC_IDS) {
@@ -37,28 +44,72 @@ export function buildReport(args: {
     schemaVersion: 1,
     appVersion: args.appVersion,
     generatedAt: args.generatedAt.toISOString(),
+    declarations: args.declarations ?? {},
+    modelAvailability: args.modelAvailability ?? null,
     environment: args.environment,
     results,
     notRun: POC_IDS.filter((id) => !args.results[id]),
   };
 }
 
-/** JSON.stringify that survives Errors, bigint, Maps/Sets and cycles. */
+/**
+ * Converts a value into plain JSON data. Only real cycles (an object that is its own ancestor)
+ * become "[circular]"; the same object referenced from two places is serialized twice.
+ */
+export function toPlain(value: unknown, ancestors: object[] = []): unknown {
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'number' && !Number.isFinite(value)) return null;
+  if (typeof value !== 'object' || value === null) return value;
+  if (ancestors.includes(value)) return '[circular]';
+  const next = [...ancestors, value];
+  if (value instanceof Error) return { name: value.name, message: value.message };
+  if (value instanceof Map) {
+    return Object.fromEntries([...value].map(([k, v]) => [String(k), toPlain(v, next)]));
+  }
+  if (value instanceof Set) return [...value].map((v) => toPlain(v, next));
+  if (Array.isArray(value)) return value.map((v) => toPlain(v, next));
+  const toJSON = (value as { toJSON?: () => unknown }).toJSON;
+  if (typeof toJSON === 'function') return toPlain(toJSON.call(value), next);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v === undefined || typeof v === 'function') continue;
+    out[k] = toPlain(v, next);
+  }
+  return out;
+}
+
 export function toJson(value: unknown, indent = 2): string {
-  const seen = new WeakSet<object>();
-  return JSON.stringify(
-    value,
-    (_key, v: unknown) => {
-      if (typeof v === 'bigint') return v.toString();
-      if (v instanceof Error) return { name: v.name, message: v.message };
-      if (v instanceof Map) return Object.fromEntries(v);
-      if (v instanceof Set) return [...v];
-      if (typeof v === 'object' && v !== null) {
-        if (seen.has(v)) return '[circular]';
-        seen.add(v);
-      }
-      return v;
-    },
-    indent,
-  );
+  try {
+    return JSON.stringify(toPlain(value), null, indent);
+  } catch (e) {
+    return JSON.stringify({ unserializable: String((e as Error)?.message ?? e) });
+  }
+}
+
+/** Keys whose values are long texts or lists; dropped from the paste-friendly summary. */
+export const BULKY_KEYS = new Set([
+  'text',
+  'raw',
+  'items',
+  'voices',
+  'segments',
+  'sentences',
+  'probes',
+  'checks',
+  'output',
+]);
+
+/** Paste-friendly copy of a report: bulky keys become "[omitted: N chars]". */
+export function summarizeReport(value: unknown): unknown {
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (typeof v !== 'object' || v === null) return v;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) {
+      out[k] =
+        BULKY_KEYS.has(k) && x != null ? `[omitted: ${JSON.stringify(x).length} chars]` : walk(x);
+    }
+    return out;
+  };
+  return walk(toPlain(value));
 }

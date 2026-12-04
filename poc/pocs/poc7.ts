@@ -91,6 +91,7 @@ export async function runPoc7(ctx: PocContext): Promise<Record<string, unknown>>
       error: outcome.error,
       timedOut: outcome.timedOut,
     });
+    ctx.partial({ processLocally, items });
   }
   return {
     processLocally,

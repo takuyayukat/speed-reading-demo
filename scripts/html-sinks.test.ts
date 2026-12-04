@@ -39,4 +39,11 @@ describe('scanDirs', () => {
     expect(result).toHaveLength(1);
     expect(result[0]?.file).toBe(join(root, 'nested', 'bad.ts'));
   });
+
+  it('accepts individual files (e.g. index.html)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sinks-'));
+    const html = join(root, 'index.html');
+    writeFileSync(html, '<script>document.write("x")</script>');
+    expect(scanDirs([html])).toEqual([{ file: html, line: 1, match: 'document.write(' }]);
+  });
 });

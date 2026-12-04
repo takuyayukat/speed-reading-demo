@@ -55,7 +55,10 @@ export interface RecognizeOptions {
   lang: string;
   processLocally?: boolean;
   maxAlternatives?: number;
+  /** Listening time after the recognizer has started (default 15 s). */
   timeoutMs?: number;
+  /** Time allowed for start(): mic permission prompt, on-device model load (default 60 s). */
+  startTimeoutMs?: number;
   track?: MediaStreamTrack;
   signal?: AbortSignal;
 }
@@ -65,7 +68,11 @@ export interface RecognizeOutcome {
   processLocally: boolean | 'unsupported';
   alternatives: RecAlternative[];
   error?: { error: string; message?: string } | ErrorInfo;
-  timedOut: boolean;
+  /**
+   * false, 'before-start' (never started: permission prompt / model load) or
+   * 'while-listening' (started but no final result: e.g. the user did not speak).
+   */
+  timedOut: false | 'before-start' | 'while-listening';
   events: { type: string; ms: number }[];
   durationMs: number;
 }
@@ -98,6 +105,8 @@ export function recognizeOnce(
 
   return new Promise((resolve) => {
     let finished = false;
+    let started = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (): void => {
       if (finished) return;
       finished = true;
@@ -106,19 +115,36 @@ export function recognizeOnce(
       outcome.durationMs = round(now() - start);
       resolve(outcome);
     };
+    const arm = (ms: number, kind: 'before-start' | 'while-listening'): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        outcome.timedOut = kind;
+        rec.abort();
+        finish();
+      }, ms);
+    };
+    // The listening timer only starts once the recognizer is running, so a slow permission
+    // prompt or model load is reported separately from "the user did not speak".
+    const onStarted = (): void => {
+      if (started) return;
+      started = true;
+      arm(opts.timeoutMs ?? 15000, 'while-listening');
+    };
     const onAbort = (): void => {
       outcome.error = { error: 'aborted', message: 'aborted by user' };
       rec.abort();
       finish();
     };
-    const timer = setTimeout(() => {
-      outcome.timedOut = true;
-      rec.abort();
-      finish();
-    }, opts.timeoutMs ?? 15000);
+    arm(opts.startTimeoutMs ?? 60000, 'before-start');
     opts.signal?.addEventListener('abort', onAbort);
-    rec.onstart = () => mark('start');
-    rec.onaudiostart = () => mark('audiostart');
+    rec.onstart = () => {
+      mark('start');
+      onStarted();
+    };
+    rec.onaudiostart = () => {
+      mark('audiostart');
+      onStarted();
+    };
     rec.onspeechstart = () => mark('speechstart');
     rec.onresult = (ev) => {
       mark('result');
@@ -202,30 +228,72 @@ export function groupVoices(voices: readonly VoiceInfo[]): VoiceGroup[] {
   return [...groups.values()].sort((a, b) => a.lang.localeCompare(b.lang));
 }
 
-/** Speaks one utterance; resolves when it ends or fails. */
+export interface SpeakOutcome {
+  lang: string;
+  voice: string | null;
+  ok: boolean;
+  error?: string;
+  ms: number;
+}
+
+/**
+ * Speaks one utterance with a voice of exactly `lang` (or the first voice of the same primary
+ * language). Without such a voice nothing is spoken (the default voice would mangle the text).
+ * Resolves on end / error / timeout / abort; abort cancels speech immediately.
+ */
 export function speakOnce(
   synth: SpeechSynthesis,
   text: string,
   lang: string,
-  now: Clock = defaultClock,
-  timeoutMs = 15000,
-): Promise<{ lang: string; voice: string | null; ok: boolean; error?: string; ms: number }> {
+  opts: { now?: Clock; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<SpeakOutcome> {
+  const now = opts.now ?? defaultClock;
   const start = now();
+  const voices = synth.getVoices();
+  const norm = (l: string): string => l.replace('_', '-');
+  const primary = lang.split('-')[0];
+  const voice =
+    voices.find((v) => norm(v.lang) === lang) ??
+    voices.find((v) => norm(v.lang).split('-')[0] === primary) ??
+    null;
+  if (!voice) return Promise.resolve({ lang, voice: null, ok: false, error: 'no voice', ms: 0 });
   return new Promise((resolve) => {
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang;
-    const voice = synth.getVoices().find((v) => v.lang.replace('_', '-') === lang) ?? null;
-    if (voice) u.voice = voice;
+    u.lang = norm(voice.lang);
+    u.voice = voice;
+    let settled = false;
     const done = (ok: boolean, error?: string): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(t);
-      resolve({ lang, voice: voice?.name ?? null, ok, error, ms: round(now() - start) });
+      opts.signal?.removeEventListener('abort', onAbort);
+      resolve({ lang, voice: voice.name, ok, error, ms: round(now() - start) });
+    };
+    const onAbort = (): void => {
+      synth.cancel();
+      done(false, 'aborted');
     };
     const t = setTimeout(() => {
       synth.cancel();
       done(false, 'timeout');
-    }, timeoutMs);
+    }, opts.timeoutMs ?? 15000);
+    opts.signal?.addEventListener('abort', onAbort);
     u.onend = () => done(true);
     u.onerror = (e) => done(false, e.error);
     synth.speak(u);
   });
+}
+
+/** Peak and RMS of PCM samples (-1..1), rounded to 4 decimals. Used to detect silent recordings. */
+export function audioLevels(samples: ArrayLike<number>): { peak: number; rms: number } {
+  let peak = 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = Math.abs(samples[i] ?? 0);
+    if (v > peak) peak = v;
+    sumSq += v * v;
+  }
+  const rms = samples.length > 0 ? Math.sqrt(sumSq / samples.length) : 0;
+  const r = (n: number): number => Math.round(n * 10000) / 10000;
+  return { peak: r(peak), rms: r(rms) };
 }

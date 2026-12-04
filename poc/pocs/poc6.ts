@@ -1,19 +1,72 @@
 // PoC-6: SpeechRecognition and MediaRecorder at the same time (design-language-learning.md §6).
 import { errorInfo, round } from '../lib/ai';
-import { type RecognizeOutcome, recognizeOnce } from '../lib/speech';
+import { audioLevels, type RecognizeOutcome, recognizeOnce } from '../lib/speech';
 import { phraseFor } from './poc3';
 import { type PocContext, type PocDefinition, throwIfAborted } from './types';
+
+interface Levels {
+  peak: number;
+  rms: number;
+}
 
 interface RecorderOutcome {
   mimeType?: string;
   bytes: number;
   chunks: number;
   durationMs: number;
+  /** Levels of the microphone input while recording (AnalyserNode on the same stream). */
+  liveLevels?: Levels | { error: unknown };
+  /** Levels of the recorded file itself (decodeAudioData). Near 0 = the recording is silent. */
+  recordedLevels?: (Levels & { seconds: number }) | { error: unknown };
+  /** true when the recorded file's peak is below SILENCE_PEAK */
+  silent?: boolean;
   error?: unknown;
 }
 
-/** Records `stream` while `during` runs. */
-async function recordWhile(
+/** Peak below this (on a -1..1 scale) is treated as silence. */
+export const SILENCE_PEAK = 0.01;
+
+/** Samples the stream's input level every 100 ms until stop() (no-op where Web Audio is missing). */
+function startLiveMeter(stream: MediaStream): () => Levels | { error: unknown } {
+  try {
+    const ac = new AudioContext();
+    const analyser = ac.createAnalyser();
+    analyser.fftSize = 2048;
+    ac.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    let peak = 0;
+    let rmsMax = 0;
+    const timer = setInterval(() => {
+      analyser.getFloatTimeDomainData(buf);
+      const l = audioLevels(buf);
+      peak = Math.max(peak, l.peak);
+      rmsMax = Math.max(rmsMax, l.rms);
+    }, 100);
+    return () => {
+      clearInterval(timer);
+      void ac.close();
+      return { peak, rms: rmsMax };
+    };
+  } catch (e) {
+    const error = errorInfo(e);
+    return () => ({ error });
+  }
+}
+
+async function decodeLevels(
+  blob: Blob,
+): Promise<(Levels & { seconds: number }) | { error: unknown }> {
+  try {
+    const ac = new OfflineAudioContext(1, 1, 48000);
+    const audio = await ac.decodeAudioData(await blob.arrayBuffer());
+    return { ...audioLevels(audio.getChannelData(0)), seconds: round(audio.duration * 10) / 10 };
+  } catch (e) {
+    return { error: errorInfo(e) };
+  }
+}
+
+/** Records `stream` while `during` runs, and checks whether the recording contains sound. */
+export async function recordWhile(
   stream: MediaStream,
   during: () => Promise<RecognizeOutcome>,
   now: () => number,
@@ -22,6 +75,7 @@ async function recordWhile(
   const start = now();
   let recorder: MediaRecorder | null = null;
   const outcome: RecorderOutcome = { bytes: 0, chunks: 0, durationMs: 0 };
+  const stopMeter = startLiveMeter(stream);
   try {
     recorder = new MediaRecorder(stream);
     outcome.mimeType = recorder.mimeType;
@@ -45,10 +99,29 @@ async function recordWhile(
     recorder.stop();
     await stopped;
   }
+  outcome.liveLevels = stopMeter();
   outcome.durationMs = round(now() - start);
   outcome.chunks = chunks.length;
   outcome.bytes = chunks.reduce((n, c) => n + c.size, 0);
+  if (chunks.length > 0) {
+    outcome.recordedLevels = await decodeLevels(new Blob(chunks, { type: outcome.mimeType }));
+    if ('peak' in outcome.recordedLevels)
+      outcome.silent = outcome.recordedLevels.peak < SILENCE_PEAK;
+  }
   return { recorder: outcome, recognition };
+}
+
+/** Device label can contain a person's name; only its presence is recorded unless opted in. */
+export function trackInfo(
+  track: { label: string; getSettings(): MediaTrackSettings } | undefined,
+  includeLabel: boolean,
+): Record<string, unknown> | null {
+  if (!track) return null;
+  const { deviceId: _d, groupId: _g, ...settings } = track.getSettings();
+  return {
+    label: includeLabel ? track.label : track.label ? '(hidden)' : '',
+    settings,
+  };
 }
 
 export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>> {
@@ -74,7 +147,7 @@ export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>>
   }
   try {
     const track = stream.getAudioTracks()[0];
-    const trackInfo = track ? { label: track.label, settings: track.getSettings() } : null;
+    const info = trackInfo(track, ctx.options.includeDeviceLabel === 'yes');
 
     ctx.log('1 回目: 録音 + 音声認識（認識側は既定のマイク）');
     const separateMic = await recordWhile(
@@ -96,11 +169,12 @@ export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>>
             ctx.now,
           )
         : 'skipped';
+    ctx.partial({ locale, phrase, track: info, separateMic, sharedTrack });
 
     return {
       locale,
       phrase,
-      track: trackInfo,
+      track: info,
       separateMic,
       sharedTrack,
       note: 'separateMic: SpeechRecognition.start() opens its own mic while MediaRecorder records getUserMedia. sharedTrack: SpeechRecognition.start(track).',
@@ -114,13 +188,20 @@ export const poc6: PocDefinition = {
   id: 'poc6',
   title: 'PoC-6 音声認識と録音の同時利用',
   summary:
-    'getUserMedia + MediaRecorder で録音しながら SpeechRecognition で認識できるか（別々にマイクを開く方式 / 同じトラックを start(track) に渡す方式）を確認します。',
+    'getUserMedia + MediaRecorder で録音しながら SpeechRecognition で認識できるか（別々にマイクを開く方式 / 同じトラックを start(track) に渡す方式）を確認します。録音ファイルを復号して音量（peak / RMS）を測り、無音になっていないかも記録します。',
   interactive: true,
   instructions: [
     'マイクが必要です。ブラウザのマイク許可を「許可」にしてください。',
     '指示に従って同じ文を 2 回読み上げます。',
     '音声認識がクラウドで行われる場合、音声が Google のサーバーに送られる可能性があります。',
   ],
-  options: [{ key: 'locale', label: 'ロケール', defaultValue: 'ja-JP' }],
+  options: [
+    { key: 'locale', label: 'ロケール', defaultValue: 'ja-JP' },
+    {
+      key: 'includeDeviceLabel',
+      label: 'マイクのデバイス名を JSON に含める（yes / no。人名が入ることがあるので既定は no）',
+      defaultValue: 'no',
+    },
+  ],
   run: runPoc6,
 };

@@ -56,6 +56,7 @@ export async function runPoc3(ctx: PocContext): Promise<Record<string, unknown>>
     ...new Set([...DEFAULT_LOCALES, ...EXTRA_LOCALES, ...(globalThis.navigator?.languages ?? [])]),
   ];
   const availability = await probeLocalAvailability(ctor, probeLocales);
+  ctx.partial({ features, availability });
   throwIfAborted(ctx.signal);
 
   const tests: Record<string, unknown>[] = [];
@@ -91,12 +92,10 @@ export async function runPoc3(ctx: PocContext): Promise<Record<string, unknown>>
 
     for (const mode of ['local', 'cloud'] as const) {
       throwIfAborted(ctx.signal);
-      if (
-        mode === 'local' &&
-        entry.localAfterInstall !== 'available' &&
-        features.processLocallyProperty
-      ) {
-        entry[mode] = `skipped: local availability is ${JSON.stringify(entry.localAfterInstall)}`;
+      const localSkip =
+        mode === 'local' ? localSkipReason(features, entry.localAfterInstall) : null;
+      if (localSkip) {
+        entry[mode] = `skipped: ${localSkip}`;
         continue;
       }
       const note =
@@ -117,9 +116,23 @@ export async function runPoc3(ctx: PocContext): Promise<Record<string, unknown>>
         { lang: locale, processLocally: mode === 'local', maxAlternatives: 3, signal: ctx.signal },
         ctx.now,
       );
+      ctx.partial({ features, availability, tests });
     }
   }
   return { features, availability, tests };
+}
+
+/** Why the on-device test cannot run (null = it can). `downloading` is recorded, not waited for. */
+export function localSkipReason(
+  features: { processLocallyProperty: boolean; staticAvailable: boolean },
+  localAvailability: unknown,
+): string | null {
+  if (!features.processLocallyProperty) return 'processLocally is not supported';
+  if (!features.staticAvailable)
+    return 'available() not exposed (cannot confirm on-device support)';
+  if (localAvailability === 'available') return null;
+  if (localAvailability === 'downloading') return 'language pack is downloading (not waited for)';
+  return `local availability is ${JSON.stringify(localAvailability)}`;
 }
 
 export const poc3: PocDefinition = {

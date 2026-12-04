@@ -11,13 +11,20 @@ export const PRODUCTION_CSP = [
   "require-trusted-types-for 'script'",
 ].join('; ');
 
-/** Normalizes VITE_BASE so it always starts and ends with "/". Empty/undefined -> fallback. */
+/**
+ * Normalizes VITE_BASE so it always starts and ends with "/". Empty/undefined -> fallback
+ * (Firebase Hosting needs an explicit "/"). Full URLs are rejected: absolute site URLs belong
+ * in a separate variable, and "/https://..." would silently break every asset path.
+ */
 export function normalizeBase(
   value: string | undefined,
   fallback = '/speed-reading-demo/',
 ): string {
   const raw = (value ?? '').trim();
   if (raw === '') return fallback;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//')) {
+    throw new Error(`VITE_BASE must be a path such as "/repo/" or "/", not a URL: ${raw}`);
+  }
   if (raw === '/' || raw === './') return raw;
   let base = raw;
   if (!base.startsWith('/')) base = `/${base}`;

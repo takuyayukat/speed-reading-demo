@@ -1,9 +1,15 @@
 import './style.css';
-import { errorInfo, getLanguageModel, prepareModel, textLanguageOptions } from './lib/ai';
+import {
+  AUDIO_INPUT_OPTIONS,
+  errorInfo,
+  getLanguageModel,
+  prepareModel,
+  textLanguageOptions,
+} from './lib/ai';
 import { collectEnvironment } from './lib/env';
-import { buildReport, type PocId, type PocResult, toJson } from './lib/report';
-import { getRecognitionCtor } from './lib/speech';
-import { POCS } from './pocs';
+import { buildReport, type PocId, type PocResult, summarizeReport, toJson } from './lib/report';
+import { getRecognitionCtor, loadVoices } from './lib/speech';
+import { ESTIMATES, orderForRunAll, POCS } from './pocs';
 import type { PocContext, PocDefinition } from './pocs/types';
 import { downloadText, h, jsonBox } from './ui';
 
@@ -13,6 +19,7 @@ const POLICY_URL = 'https://policies.google.com/terms/generative-ai/use-policy';
 
 const state = {
   environment: null as unknown,
+  modelAvailability: null as unknown,
   results: {} as Partial<Record<PocId, PocResult>>,
   running: false,
   controller: null as AbortController | null,
@@ -54,18 +61,28 @@ function closePrompt(value: boolean): void {
 promptStart.addEventListener('click', () => closePrompt(true));
 promptSkip.addEventListener('click', () => closePrompt(false));
 
+// ---------- self-declaration (flags cannot be detected by the page) ----------
+const noFlagsCheckbox = h('input', { type: 'checkbox', id: 'decl-no-flags' });
+noFlagsCheckbox.addEventListener('change', () => refreshReport());
+
 // ---------- combined report ----------
 const reportBox = jsonBox('全結果の JSON');
+const summaryBox = jsonBox('貼り付け用の要約 JSON');
+function currentReport() {
+  return buildReport({
+    appVersion: APP_VERSION,
+    generatedAt: new Date(),
+    environment: state.environment,
+    results: state.results,
+    modelAvailability: state.modelAvailability,
+    declarations: { noChromeFlagsChanged: noFlagsCheckbox.checked },
+  });
+}
 function refreshReport(): string {
-  const json = toJson(
-    buildReport({
-      appVersion: APP_VERSION,
-      generatedAt: new Date(),
-      environment: state.environment,
-      results: state.results,
-    }),
-  );
+  const report = currentReport();
+  const json = toJson(report);
   reportBox.set(json);
+  summaryBox.set(toJson(summarizeReport(report)));
   return json;
 }
 
@@ -83,18 +100,16 @@ const prepareAudio = h('button', {
   text: '音声入力も準備する（任意。追加のダウンロードあり）',
 });
 const TEXT_OPTIONS = textLanguageOptions(['en', 'ja'], ['en', 'ja']);
-const AUDIO_OPTIONS: LanguageModelCreateCoreOptions = {
-  expectedInputs: [{ type: 'audio' }, { type: 'text', languages: ['en'] }],
-  expectedOutputs: [{ type: 'text', languages: ['en'] }],
-};
 
 async function refreshModelStatus(): Promise<void> {
   const lm = getLanguageModel();
   if (!lm) {
+    state.modelAvailability = { api: false, checkedAt: new Date().toISOString() };
     modelStatus.textContent =
       '✗ LanguageModel（Prompt API）がこのページでは使えません。デスクトップ版 Chrome 148 以降が必要です。';
     prepareText.disabled = true;
     prepareAudio.disabled = true;
+    refreshReport();
     return;
   }
   const check = async (o: LanguageModelCreateCoreOptions): Promise<string> => {
@@ -104,8 +119,10 @@ async function refreshModelStatus(): Promise<void> {
       return `error: ${errorInfo(e).name}`;
     }
   };
-  const [text, audio] = await Promise.all([check(TEXT_OPTIONS), check(AUDIO_OPTIONS)]);
+  const [text, audio] = await Promise.all([check(TEXT_OPTIONS), check(AUDIO_INPUT_OPTIONS)]);
+  state.modelAvailability = { text, audio, checkedAt: new Date().toISOString() };
   modelStatus.textContent = `テキスト（en/ja）: ${text} ／ 音声入力: ${audio}（available = 使える、downloadable / downloading = 準備ボタンが必要、unavailable = この端末では不可）`;
+  refreshReport();
 }
 
 async function prepare(options: LanguageModelCreateCoreOptions, label: string): Promise<void> {
@@ -123,7 +140,10 @@ async function prepare(options: LanguageModelCreateCoreOptions, label: string): 
       options,
       (loaded) => {
         progress.value = loaded;
-        progressText.textContent = `${label}: ${Math.round(loaded * 100)}%`;
+        progressText.textContent =
+          loaded >= 1
+            ? `${label}: ダウンロード完了。モデルを読み込み中…（数十秒〜数分かかることがあります）`
+            : `${label}: ${Math.round(loaded * 100)}%`;
       },
       controller.signal,
     );
@@ -137,12 +157,13 @@ async function prepare(options: LanguageModelCreateCoreOptions, label: string): 
   }
 }
 prepareText.addEventListener('click', () => void prepare(TEXT_OPTIONS, 'テキスト'));
-prepareAudio.addEventListener('click', () => void prepare(AUDIO_OPTIONS, '音声入力'));
+prepareAudio.addEventListener('click', () => void prepare(AUDIO_INPUT_OPTIONS, '音声入力'));
 
 // ---------- PoC cards ----------
 interface Card {
   def: PocDefinition;
   runButton: HTMLButtonElement;
+  include: HTMLInputElement;
   status: HTMLElement;
   log: HTMLElement;
   inputs: Map<string, HTMLInputElement>;
@@ -158,6 +179,7 @@ function buildCard(def: PocDefinition): HTMLElement {
     class: 'primary',
     text: `${def.title.split(' ')[0]} を実行`,
   });
+  const include = h('input', { type: 'checkbox', checked: true, name: `${def.id}-include` });
   const status = h('span', { class: 'badge', text: '未実行' });
   const log = h('p', { class: 'log', role: 'status' });
   const inputs = new Map<string, HTMLInputElement>();
@@ -167,7 +189,7 @@ function buildCard(def: PocDefinition): HTMLElement {
     return h('label', { class: 'option' }, h('span', { text: o.label }), input);
   });
   const json = jsonBox(`${def.title} の結果 JSON`);
-  const card: Card = { def, runButton, status, log, inputs, json };
+  const card: Card = { def, runButton, include, status, log, inputs, json };
   cards.push(card);
   runButton.addEventListener('click', () => void runSingle(card));
   return h(
@@ -182,12 +204,13 @@ function buildCard(def: PocDefinition): HTMLElement {
       def.interactive ? h('span', { class: 'badge warn', text: '操作が必要' }) : null,
     ),
     h('p', { text: def.summary }),
+    h('p', { class: 'muted', text: `目安: ${ESTIMATES[def.id]}` }),
     def.instructions?.length
       ? h('ul', { class: 'instructions' }, ...def.instructions.map((t) => h('li', { text: t })))
       : null,
     ...optionRows,
     def.id === 'poc2' ? rsvp : null,
-    h('div', { class: 'row' }, runButton),
+    h('div', { class: 'row' }, runButton, h('label', {}, include, ' 「まとめて実行」に含める')),
     log,
     json.root,
   );
@@ -202,6 +225,12 @@ function setRunning(running: boolean): void {
   abortButton.disabled = !running;
 }
 
+async function voiceLanguages(): Promise<string[]> {
+  const synth = globalThis.speechSynthesis as SpeechSynthesis | undefined;
+  if (!synth) return [];
+  return [...new Set((await loadVoices(synth)).map((v) => v.lang.replace('_', '-')))];
+}
+
 async function execute(card: Card, controller: AbortController): Promise<void> {
   const startedAt = new Date();
   const t0 = performance.now();
@@ -211,15 +240,21 @@ async function execute(card: Card, controller: AbortController): Promise<void> {
   for (const [k, input] of card.inputs) options[k] = input.value;
   let wordIndex = 0;
   let lastSwap = 0;
+  let partial: Record<string, unknown> | undefined;
   const ctx: PocContext = {
     log: (m) => {
       card.log.textContent = m;
+    },
+    partial: (data) => {
+      partial = data;
+      card.json.set(toJson({ status: 'running', partial: data }));
     },
     waitForUser,
     signal: controller.signal,
     now: () => performance.now(),
     lm: getLanguageModel(),
     recognition: getRecognitionCtor() ?? undefined,
+    voiceLanguages,
     options,
     shared: state.shared,
     onFrame: (t) => {
@@ -245,6 +280,8 @@ async function execute(card: Card, controller: AbortController): Promise<void> {
       status: err.name === 'AbortError' ? 'aborted' : 'error',
       startedAt: startedAt.toISOString(),
       durationMs: Math.round(performance.now() - t0),
+      // keep whatever the PoC collected before it stopped
+      ...(partial ? { data: partial } : {}),
       error: err,
     };
   }
@@ -252,7 +289,7 @@ async function execute(card: Card, controller: AbortController): Promise<void> {
   card.status.textContent = result.status;
   card.log.textContent = result.error ? `${result.error.name}: ${result.error.message}` : '完了';
   card.json.set(toJson(result));
-  refreshReport();
+  await refreshModelStatus();
 }
 
 async function runSingle(card: Card): Promise<void> {
@@ -267,17 +304,20 @@ async function runSingle(card: Card): Promise<void> {
   }
 }
 
-const runAll = h('button', { type: 'button', class: 'primary', text: '全 PoC をまとめて実行' });
+const runAll = h('button', { type: 'button', class: 'primary', text: '選んだ PoC をまとめて実行' });
 const abortButton = h('button', { type: 'button', text: '中断', disabled: true });
 runAll.addEventListener('click', async () => {
   if (state.running) return;
+  const selected = new Set(cards.filter((c) => c.include.checked).map((c) => c.def.id));
+  const order = orderForRunAll(selected);
   const controller = new AbortController();
   state.controller = controller;
   setRunning(true);
   try {
-    for (const card of cards) {
+    for (const id of order) {
       if (controller.signal.aborted) break;
-      await execute(card, controller);
+      const card = cards.find((c) => c.def.id === id);
+      if (card) await execute(card, controller);
     }
   } finally {
     setRunning(false);
@@ -288,7 +328,11 @@ abortButton.addEventListener('click', () => {
   closePrompt(false);
 });
 
-const downloadButton = h('button', { type: 'button', text: 'JSON をファイルに保存' });
+const downloadButton = h('button', {
+  type: 'button',
+  class: 'primary',
+  text: '全結果の JSON をファイルに保存（推奨）',
+});
 downloadButton.addEventListener('click', () => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   downloadText(`chrome-ai-poc-${stamp}.json`, refreshReport());
@@ -312,18 +356,32 @@ app.append(
     h(
       'ol',
       {},
-      h('li', { text: 'デスクトップ版 Chrome（148 以降）で開きます。' }),
+      h('li', {
+        text: 'デスクトップ版 Chrome（148 以降）で、chrome://flags を変更していない通常のプロファイルで開きます。',
+      }),
       h('li', {
         text: '「AI を準備する」を押してモデルを準備します（未ダウンロードの場合のみ数 GB をダウンロード。従量課金でない回線で）。このボタンを押さない限りダウンロードは始まりません。',
       }),
       h('li', {
-        text: '「全 PoC をまとめて実行」または各 PoC のボタンを押します。マイクや音が必要な PoC は画面上部に指示が出ます（スキップ可）。',
+        text: '「選んだ PoC をまとめて実行」または各 PoC のボタンを押します。マイクや音が必要な PoC（3・5・6・7）を先に実行し、その後に時間のかかる PoC-2 を実行します。指示は画面上部に出ます（スキップ可）。',
       }),
-      h('li', { text: '一番下の「全結果の JSON」をコピーして、チャットに貼ってください。' }),
+      h('li', {
+        text: '一番下の「全結果の JSON をファイルに保存」でファイルにして渡してください。チャットに貼る場合は、長い文章を省いた「貼り付け用の要約」を使えます。',
+      }),
+    ),
+    h(
+      'p',
+      {},
+      h(
+        'label',
+        {},
+        noFlagsCheckbox,
+        ' chrome://flags を変更していない（結果の JSON に記録します）',
+      ),
     ),
     h('p', {
       class: 'muted',
-      text: '結果はこの画面の中だけで扱い、どこにも送信しません（音声認識がクラウドで行われる場合を除く）。',
+      text: '結果はこの画面の中だけで扱い、どこにも送信しません（音声認識がクラウドで行われる場合を除く）。貼る・渡す前に、JSON に含まれる端末の情報（OS のバージョン、GPU、ブラウザの言語など）を確認してください。マイクのデバイス名は既定で伏せています。',
     }),
   ),
   promptPanel,
@@ -343,6 +401,8 @@ app.append(
     h('h2', { text: '全結果の JSON（環境情報を含む）' }),
     h('div', { class: 'row' }, downloadButton),
     reportBox.root,
+    h('h3', { text: '貼り付け用の要約（長い文章・一覧を省略）' }),
+    summaryBox.root,
   ),
   h(
     'footer',

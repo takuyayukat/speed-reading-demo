@@ -1,10 +1,16 @@
 import type { Clock, LMStatic } from '../lib/ai';
 import type { PocId } from '../lib/report';
 import type { SpeechRecognitionCtor } from '../lib/speech';
+import type { CancelRafFn, RafFn } from '../lib/stats';
 
 export interface PocContext {
   /** Progress message shown under the PoC card. */
   log(message: string): void;
+  /**
+   * Stores the data collected so far. If the PoC later throws or is aborted, this partial data
+   * is kept in the result instead of being lost.
+   */
+  partial(data: Record<string, unknown>): void;
   /**
    * Shows an instruction and waits for the user to press "start" (true) or "skip" (false).
    * Used before anything that needs the user's voice, sound or a download.
@@ -16,10 +22,14 @@ export interface PocContext {
   lm: LMStatic | undefined;
   /** SpeechRecognition constructor (undefined when missing). */
   recognition: { ctor: SpeechRecognitionCtor; name: string } | undefined;
+  /** Languages of installed speechSynthesis voices (PoC-1 adds them to the probe candidates). */
+  voiceLanguages?: () => Promise<string[]>;
   /** Values from the PoC's option inputs. */
   options: Record<string, string>;
   /** Called on every animation frame while PoC-2 measures frame timing (fake RSVP display). */
   onFrame?: (t: number) => void;
+  /** requestAnimationFrame implementation (tests inject a fake; default: the browser's). */
+  frames?: { raf: RafFn; cancel: CancelRafFn };
   /** Data shared between PoCs in one page session (e.g. PoC-2 passages reused by PoC-4). */
   shared: { passages: { lang: string; text: string }[] };
 }

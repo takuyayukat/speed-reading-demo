@@ -1,9 +1,10 @@
 // PoC-1: Prompt API availability on a normal web page, audio input, language probing,
 // English system prompt + non-English I/O, responseConstraint effectiveness (design.md §14).
 import {
+  AUDIO_INPUT_OPTIONS,
   createIfAvailable,
   errorInfo,
-  NOT_DOWNLOADED_REASON,
+  skipReason,
   textLanguageOptions,
   timed,
 } from '../lib/ai';
@@ -41,7 +42,7 @@ async function comboCreate(ctx: PocContext): Promise<Record<string, unknown>> {
       ],
     });
     if (!created.session)
-      return { skipped: NOT_DOWNLOADED_REASON, availability: created.availability };
+      return { skipped: skipReason(created.availability), availability: created.availability };
     const s = created.session;
     try {
       const output = await s.prompt(
@@ -71,7 +72,7 @@ async function constraintTrial(
       signal: ctx.signal,
     });
     if (!created.session)
-      return { skipped: NOT_DOWNLOADED_REASON, availability: created.availability };
+      return { skipped: skipReason(created.availability), availability: created.availability };
     const s = created.session;
     try {
       const raw = await s.prompt(`${SHORT_PASSAGE}\n\n${instruction}`, {
@@ -99,23 +100,16 @@ async function makeTone(): Promise<AudioBuffer> {
   return ctx.startRendering();
 }
 
-async function audioPrompt(
-  ctx: PocContext,
-  audioAvailability: string,
-): Promise<Record<string, unknown>> {
+/** Audio prompt with a synthesized tone. availability() and create() get the same options. */
+async function audioPrompt(ctx: PocContext): Promise<Record<string, unknown>> {
   const lm = ctx.lm;
   if (!lm) return { skipped: 'no LanguageModel' };
-  if (audioAvailability !== 'available') {
-    return {
-      skipped: `audio availability is "${audioAvailability}" (no download is started here)`,
-    };
-  }
   return timed(async () => {
-    const s = await lm.create({
-      expectedInputs: [{ type: 'audio' }, { type: 'text', languages: ['en'] }],
-      expectedOutputs: [{ type: 'text', languages: ['en'] }],
-      signal: ctx.signal,
-    });
+    const created = await createIfAvailable(lm, { ...AUDIO_INPUT_OPTIONS, signal: ctx.signal });
+    if (!created.session) {
+      return { skipped: skipReason(created.availability), availability: created.availability };
+    }
+    const s = created.session;
     try {
       const output = await s.prompt(
         [
@@ -158,7 +152,11 @@ export async function runPoc1(ctx: PocContext): Promise<Record<string, unknown>>
   const availability = {
     noOptions: await safeAvailability(ctx),
     textEn: await safeAvailability(ctx, textLanguageOptions(['en'], ['en'])),
-    audioInput: await safeAvailability(ctx, {
+    // same options as the audio create() below
+    audioInput: await safeAvailability(ctx, AUDIO_INPUT_OPTIONS),
+    audioInputOptions: AUDIO_INPUT_OPTIONS,
+    // audio only (no text input), for comparison
+    audioOnlyInput: await safeAvailability(ctx, {
       expectedInputs: [{ type: 'audio' }],
       expectedOutputs: [{ type: 'text', languages: ['en'] }],
     }),
@@ -170,9 +168,13 @@ export async function runPoc1(ctx: PocContext): Promise<Record<string, unknown>>
   throwIfAborted(ctx.signal);
 
   ctx.log('候補言語の availability() を並列で確認中…');
+  // design.md §3.3: 20 base languages + browser languages + speechSynthesis voice languages
+  const voiceLangs = ctx.voiceLanguages ? await ctx.voiceLanguages() : [];
+  const baseProbe = await probeLanguages(ctx.lm, CANDIDATE_LANGUAGES, ctx.now);
   const candidates = buildCandidates(
     CANDIDATE_LANGUAGES,
     globalThis.navigator?.languages ?? [],
+    voiceLangs,
     splitList(ctx.options.extraLangs),
   );
   const languageProbe = await probeLanguages(ctx.lm, candidates, ctx.now);
@@ -204,13 +206,16 @@ export async function runPoc1(ctx: PocContext): Promise<Record<string, unknown>>
   throwIfAborted(ctx.signal);
 
   ctx.log('音声入力（1 秒の合成音）を試行中…');
-  const audioInputPrompt = await audioPrompt(ctx, availability.audioInput.result ?? 'error');
+  const audioInputPrompt = await audioPrompt(ctx);
 
   return {
     apiPresent,
     availability,
     languages: {
+      base20: { count: CANDIDATE_LANGUAGES.length, totalMs: baseProbe.totalMs },
+      voiceLanguages: voiceLangs,
       candidates,
+      candidateCount: candidates.length,
       totalMs: languageProbe.totalMs,
       supported: supportedFrom(languageProbe.probes),
       probes: languageProbe.probes,

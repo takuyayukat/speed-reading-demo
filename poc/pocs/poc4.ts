@@ -14,27 +14,45 @@ export const LONG_UNIT_CHARS = 12;
 const graphemeLength = (s: string): number =>
   Array.from(new Intl.Segmenter('ja', { granularity: 'grapheme' }).segment(s)).length;
 
+const PUNCT_ONLY = /^[\p{P}\p{S}\s]+$/u;
+
+/** Unit statistics. `singleChar` does not count punctuation-only units. */
 export function segmentStats(units: string[]): Record<string, unknown> {
   const lengths = units.map(graphemeLength);
   return {
     count: units.length,
     length: summarize(lengths),
     overLimit: lengths.filter((l) => l > LONG_UNIT_CHARS).length,
-    singleChar: lengths.filter((l) => l === 1).length,
+    singleChar: units.filter((u, i) => lengths[i] === 1 && !PUNCT_ONLY.test(u)).length,
+    punctuationOnly: units.filter((u) => PUNCT_ONLY.test(u)).length,
   };
+}
+
+/** Appends punctuation-only units to the previous unit (as BudouX does). */
+export function attachPunctuation(units: string[]): string[] {
+  const out: string[] = [];
+  for (const u of units) {
+    if (PUNCT_ONLY.test(u) && out.length > 0) out[out.length - 1] += u;
+    else out.push(u);
+  }
+  return out;
 }
 
 export function segmentJapanese(text: string): Record<string, unknown> {
   const parser = loadDefaultJapaneseParser();
   const budoux = parser.parse(text).filter((s) => s.trim().length > 0);
-  const words = Array.from(
-    new Intl.Segmenter('ja', { granularity: 'word' }).segment(text),
-    (s) => s.segment,
-  ).filter((s) => s.trim().length > 0);
+  const intl = Array.from(new Intl.Segmenter('ja', { granularity: 'word' }).segment(text));
+  const words = intl.map((s) => s.segment).filter((s) => s.trim().length > 0);
+  const wordLike = intl.filter((s) => s.isWordLike).map((s) => s.segment);
+  const attached = attachPunctuation(words);
   return {
     text,
-    budoux: { ...segmentStats(budoux), units: budoux.join(' | ') },
-    intlWord: { ...segmentStats(words), units: words.join(' | ') },
+    budoux: { ...segmentStats(budoux), segments: budoux.join(' | ') },
+    // raw Intl output (punctuation counted as its own unit)
+    intlWord: { ...segmentStats(words), segments: words.join(' | ') },
+    // fair comparisons with BudouX: word-like only / punctuation attached to the previous unit
+    intlWordLike: { ...segmentStats(wordLike), segments: wordLike.join(' | ') },
+    intlWordAttached: { ...segmentStats(attached), segments: attached.join(' | ') },
   };
 }
 
@@ -51,7 +69,7 @@ export async function runPoc4(ctx: PocContext): Promise<Record<string, unknown>>
     ms: Math.round(ctx.now() - start),
     results,
     reviewNote:
-      'Check the "units" strings by eye: is each BudouX phrase a comfortable unit for one RSVP flash?',
+      'Check the "segments" strings by eye: is each BudouX phrase a comfortable unit for one RSVP flash?',
   };
 }
 

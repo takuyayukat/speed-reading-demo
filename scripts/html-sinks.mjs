@@ -42,13 +42,15 @@ export function listSourceFiles(dir) {
 }
 
 /**
- * @param {string[]} dirs
+ * Scans directories (recursively) and individual files.
+ * @param {string[]} paths
  * @returns {{ file: string, line: number, match: string }[]}
  */
-export function scanDirs(dirs) {
+export function scanDirs(paths) {
   const violations = [];
-  for (const dir of dirs) {
-    for (const file of listSourceFiles(dir)) {
+  for (const path of paths) {
+    const files = statSync(path).isDirectory() ? listSourceFiles(path) : [path];
+    for (const file of files) {
       for (const hit of findHtmlSinks(readFileSync(file, 'utf8'))) {
         violations.push({ file, ...hit });
       }

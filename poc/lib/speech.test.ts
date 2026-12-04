@@ -1,11 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  audioLevels,
   getRecognitionCtor,
   groupVoices,
   recognizeOnce,
   type SpeechRecognitionCtor,
   type SpeechRecognitionLike,
+  speakOnce,
 } from './speech';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 type Script = (rec: SpeechRecognitionLike) => void;
 
@@ -92,10 +98,91 @@ describe('recognizeOnce', () => {
     expect(r.processLocally).toBe('unsupported');
   });
 
-  it('times out', async () => {
+  it('reports a timeout before start separately (permission prompt / model load)', async () => {
     const ctor = mockCtor(() => {});
-    const r = await recognizeOnce(ctor, { lang: 'en-US', timeoutMs: 5 });
-    expect(r.timedOut).toBe(true);
+    const r = await recognizeOnce(ctor, { lang: 'en-US', startTimeoutMs: 5, timeoutMs: 1000 });
+    expect(r.timedOut).toBe('before-start');
+  });
+
+  it('starts the listening timer only after the recognizer started', async () => {
+    const ctor = mockCtor((rec) => {
+      // a slow start (e.g. permission prompt) longer than the listening timeout
+      setTimeout(() => rec.onstart?.(), 30);
+    });
+    const r = await recognizeOnce(ctor, { lang: 'en-US', startTimeoutMs: 1000, timeoutMs: 10 });
+    expect(r.timedOut).toBe('while-listening');
+    expect(r.events.map((e) => e.type)).toContain('start');
+  });
+
+  it('resolves on abort', async () => {
+    const ac = new AbortController();
+    const ctor = mockCtor(() => ac.abort());
+    const r = await recognizeOnce(ctor, { lang: 'en-US', signal: ac.signal });
+    expect(r.error).toEqual({ error: 'aborted', message: 'aborted by user' });
+  });
+});
+
+describe('speakOnce', () => {
+  class FakeUtterance {
+    lang = '';
+    voice: unknown = null;
+    onend: (() => void) | null = null;
+    onerror: ((e: { error: string }) => void) | null = null;
+    constructor(public text: string) {}
+  }
+  const voice = (lang: string) => ({ name: `V-${lang}`, lang }) as SpeechSynthesisVoice;
+  function fakeSynth(voices: SpeechSynthesisVoice[], behaviour: 'end' | 'hang') {
+    const spoken: FakeUtterance[] = [];
+    const synth = {
+      getVoices: () => voices,
+      cancel: vi.fn(),
+      speak: (u: FakeUtterance) => {
+        spoken.push(u);
+        if (behaviour === 'end') queueMicrotask(() => u.onend?.());
+      },
+    };
+    return { synth: synth as unknown as SpeechSynthesis, spoken, cancel: synth.cancel };
+  }
+
+  it('does not speak without a voice for the language', async () => {
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    const { synth, spoken } = fakeSynth([voice('en-US')], 'end');
+    const r = await speakOnce(synth, 'hola', 'es-ES');
+    expect(r).toMatchObject({ ok: false, error: 'no voice', voice: null });
+    expect(spoken).toHaveLength(0);
+  });
+
+  it('uses a voice of the same primary language', async () => {
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    const { synth, spoken } = fakeSynth([voice('es-MX')], 'end');
+    const r = await speakOnce(synth, 'hola', 'es-ES');
+    expect(r).toMatchObject({ ok: true, voice: 'V-es-MX' });
+    expect(spoken[0]?.lang).toBe('es-MX');
+  });
+
+  it('cancels speech on abort and on timeout', async () => {
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    const a = fakeSynth([voice('en-US')], 'hang');
+    const ac = new AbortController();
+    const p = speakOnce(a.synth, 'hi', 'en-US', { signal: ac.signal });
+    ac.abort();
+    expect(await p).toMatchObject({ ok: false, error: 'aborted' });
+    expect(a.cancel).toHaveBeenCalled();
+
+    const b = fakeSynth([voice('en-US')], 'hang');
+    expect(await speakOnce(b.synth, 'hi', 'en-US', { timeoutMs: 5 })).toMatchObject({
+      ok: false,
+      error: 'timeout',
+    });
+    expect(b.cancel).toHaveBeenCalled();
+  });
+});
+
+describe('audioLevels', () => {
+  it('computes peak and RMS', () => {
+    expect(audioLevels([0, 0.5, -1, 0.5])).toEqual({ peak: 1, rms: 0.6124 });
+    expect(audioLevels([])).toEqual({ peak: 0, rms: 0 });
+    expect(audioLevels(new Float32Array(100)).peak).toBe(0);
   });
 });
 

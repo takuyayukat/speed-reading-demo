@@ -19,15 +19,20 @@ interface GPUAdapterInfoLike {
   description?: string;
 }
 
-/** Extracts the full Chrome version from UA-CH fullVersionList, falling back to the UA string. */
+/**
+ * Extracts the browser version from UA-CH fullVersionList (Google Chrome preferred, then
+ * Chromium), falling back to the UA string. The brand is returned too, so Edge etc. are visible.
+ */
 export function parseChromeVersion(
   fullVersionList: readonly UADataBrand[] | undefined,
   userAgent: string,
-): string | null {
-  const brand = fullVersionList?.find((b) => b.brand === 'Google Chrome' || b.brand === 'Chromium');
-  if (brand) return brand.version;
+): { brand: string; version: string } | null {
+  const brand =
+    fullVersionList?.find((b) => b.brand === 'Google Chrome') ??
+    fullVersionList?.find((b) => b.brand === 'Chromium');
+  if (brand) return { brand: brand.brand, version: brand.version };
   const m = /Chrome\/([\d.]+)/.exec(userAgent);
-  return m?.[1] ?? null;
+  return m?.[1] ? { brand: 'Chrome/Chromium (from UA string)', version: m[1] } : null;
 }
 
 export function majorVersion(version: string | null): number | null {
@@ -110,8 +115,11 @@ export async function collectEnvironment(appVersion: string): Promise<Record<str
     appVersion,
     collectedAt: new Date().toISOString(),
     page: { origin: location.origin, pathname: location.pathname },
-    chromeVersion,
-    chromeMajor: majorVersion(chromeVersion),
+    // Origin trial tokens embedded via VITE_OT_TOKENS (0 = results are without any trial).
+    originTrialMetaCount: document.querySelectorAll('meta[http-equiv="origin-trial" i]').length,
+    browser: chromeVersion,
+    chromeVersion: chromeVersion?.version ?? null,
+    chromeMajor: majorVersion(chromeVersion?.version ?? null),
     userAgent: nav.userAgent,
     uaData: uaData
       ? {

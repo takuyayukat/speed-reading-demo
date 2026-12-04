@@ -59,27 +59,52 @@ export function intervalsOf(timestamps: number[]): number[] {
 export type RafFn = (cb: (t: number) => void) => number;
 export type CancelRafFn = (id: number) => void;
 
-/** Records requestAnimationFrame timestamps until stop() is called. */
+export interface RecordedFrameStats extends FrameStats {
+  /** intervals dropped because the tab was hidden in between (rAF pauses while hidden) */
+  excludedHidden: number;
+  hiddenDuringRun: boolean;
+}
+
+export interface FrameRecorder {
+  /** Call when the tab becomes hidden; the next interval is excluded from the stats. */
+  markHidden(): void;
+  stop(): RecordedFrameStats;
+}
+
+/** Records requestAnimationFrame intervals until stop() is called. */
 export function startFrameRecorder(
   raf: RafFn,
   cancel: CancelRafFn,
   onFrame?: (t: number) => void,
-): { stop: () => FrameStats } {
-  const stamps: number[] = [];
+): FrameRecorder {
+  const intervals: number[] = [];
+  let last: number | null = null;
+  let hiddenPending = false;
+  let excludedHidden = 0;
+  let hiddenDuringRun = false;
   let id = 0;
   let running = true;
   const loop = (t: number): void => {
     if (!running) return;
-    stamps.push(t);
+    if (last !== null) {
+      if (hiddenPending) excludedHidden += 1;
+      else intervals.push(t - last);
+    }
+    hiddenPending = false;
+    last = t;
     onFrame?.(t);
     id = raf(loop);
   };
   id = raf(loop);
   return {
+    markHidden() {
+      hiddenPending = true;
+      hiddenDuringRun = true;
+    },
     stop: () => {
       running = false;
       cancel(id);
-      return frameStats(intervalsOf(stamps));
+      return { ...frameStats(intervals), excludedHidden, hiddenDuringRun };
     },
   };
 }

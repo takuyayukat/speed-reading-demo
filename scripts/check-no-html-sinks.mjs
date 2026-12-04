@@ -3,7 +3,7 @@ import { scanDirs } from './html-sinks.mjs';
 
 const dirs = process.argv.slice(2);
 if (dirs.length === 0) {
-  console.error('usage: check-no-html-sinks.mjs <dir>...');
+  console.error('usage: check-no-html-sinks.mjs <dir-or-file>...');
   process.exit(2);
 }
 

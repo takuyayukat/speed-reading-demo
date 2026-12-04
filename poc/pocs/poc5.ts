@@ -17,20 +17,29 @@ export async function runPoc5(ctx: PocContext): Promise<Record<string, unknown>>
   const targets = splitList(ctx.options.langs);
   const coverage = targets.map((lang) => {
     const g = groups.find((x) => x.lang === lang);
-    return { lang, voices: g?.total ?? 0, localVoices: g?.local ?? 0, locales: g?.locales ?? [] };
+    // copy the array: sharing it with `groups` must not affect the JSON output
+    const locales = [...(g?.locales ?? [])];
+    return { lang, voices: g?.total ?? 0, localVoices: g?.local ?? 0, locales };
   });
+  ctx.partial({ voiceCount: voices.length, coverage, groups, voices });
 
   const speakTests: unknown[] = [];
   const go = await ctx.waitForUser(
-    `各言語（${targets.join(', ')}）で短い文を読み上げます。音が出ます。`,
+    `各言語（${targets.join(', ')}）で短い文を読み上げます。音が出ます（声がない言語は読み上げずに記録します）。`,
     '読み上げを試す',
   );
   if (go) {
     for (const c of coverage) {
       throwIfAborted(ctx.signal);
       const locale = c.locales[0] ?? c.lang;
+      if (c.voices === 0) {
+        speakTests.push({ lang: locale, voice: null, ok: false, error: 'no voice (skipped)' });
+        continue;
+      }
       ctx.log(`読み上げ中: ${locale}`);
-      speakTests.push(await speakOnce(synth, phraseFor(locale), locale, ctx.now));
+      speakTests.push(
+        await speakOnce(synth, phraseFor(locale), locale, { now: ctx.now, signal: ctx.signal }),
+      );
     }
   }
   return {

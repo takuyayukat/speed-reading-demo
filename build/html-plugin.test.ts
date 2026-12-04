@@ -15,9 +15,17 @@ describe('normalizeBase', () => {
     ['speed-reading-demo', '/speed-reading-demo/'],
     ['/foo', '/foo/'],
     ['  /bar/ ', '/bar/'],
+    ['./', './'],
   ])('%s -> %s', (input, expected) => {
     expect(normalizeBase(input)).toBe(expected);
   });
+
+  it.each(['https://x.example/a/', 'http://localhost/', '//cdn.example/a/'])(
+    'rejects the URL %s',
+    (input) => {
+      expect(() => normalizeBase(input)).toThrow(/not a URL/);
+    },
+  );
 });
 
 describe('parseOriginTrialTokens', () => {
