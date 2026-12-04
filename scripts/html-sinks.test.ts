@@ -1,0 +1,42 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { findHtmlSinks, scanDirs } from './html-sinks.mjs';
+
+describe('findHtmlSinks', () => {
+  it.each([
+    ['el.innerHTML = x;', 'innerHTML'],
+    ['el.outerHTML = x;', 'outerHTML'],
+    ["el.insertAdjacentHTML('beforeend', x);", 'insertAdjacentHTML'],
+    ['document.write(x);', 'document.write('],
+    ['document.writeln(x);', 'document.writeln('],
+    ['el.setHTMLUnsafe(x);', 'setHTMLUnsafe'],
+    ['range.createContextualFragment(x);', 'createContextualFragment'],
+  ])('detects %s', (source, match) => {
+    expect(findHtmlSinks(source)).toEqual([{ line: 1, match }]);
+  });
+
+  it('allows textContent and reports line numbers', () => {
+    const src = 'el.textContent = a;\nconst b = 1;\nel.innerHTML = c;';
+    expect(findHtmlSinks(src)).toEqual([{ line: 3, match: 'innerHTML' }]);
+  });
+
+  it('does not flag similar identifiers', () => {
+    expect(findHtmlSinks('const myinnerHTMLish = 1; writer.write(x);')).toEqual([]);
+  });
+});
+
+describe('scanDirs', () => {
+  it('scans nested source files and skips test files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sinks-'));
+    mkdirSync(join(root, 'nested'));
+    writeFileSync(join(root, 'ok.ts'), 'el.textContent = x;');
+    writeFileSync(join(root, 'nested', 'bad.ts'), 'el.innerHTML = x;');
+    writeFileSync(join(root, 'nested', 'bad.test.ts'), 'el.innerHTML = x;');
+    writeFileSync(join(root, 'notes.md'), 'innerHTML');
+    const result = scanDirs([root]);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.file).toBe(join(root, 'nested', 'bad.ts'));
+  });
+});

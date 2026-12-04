@@ -1,0 +1,37 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { loadEnv } from 'vite';
+import { defineConfig } from 'vitest/config';
+import { htmlHeadPlugin, normalizeBase, parseOriginTrialTokens } from './build/html-plugin';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
+  version: string;
+};
+
+export default defineConfig(({ mode }) => {
+  // loadEnv also picks up VITE_* variables from process.env (e.g. GitHub Actions variables).
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  return {
+    base: normalizeBase(env.VITE_BASE),
+    define: {
+      __APP_VERSION__: JSON.stringify(pkg.version),
+    },
+    plugins: [htmlHeadPlugin(parseOriginTrialTokens(env.VITE_OT_TOKENS))],
+    build: {
+      target: 'es2022',
+      // The polyfill is unnecessary for Chrome and would add inline script handling.
+      modulePreload: { polyfill: false },
+      rollupOptions: {
+        input: {
+          main: fileURLToPath(new URL('./index.html', import.meta.url)),
+          poc: fileURLToPath(new URL('./poc/index.html', import.meta.url)),
+        },
+      },
+    },
+    test: {
+      include: ['**/*.test.ts'],
+      exclude: ['node_modules/**', 'dist/**'],
+      environment: 'node',
+    },
+  };
+});
