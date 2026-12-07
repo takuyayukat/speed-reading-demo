@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
-import { htmlHeadPlugin, normalizeBase, parseOriginTrialTokens } from './build/html-plugin';
+// Explicit .ts extension: required by Vite's native config loader (planned default).
+import { htmlHeadPlugin, normalizeBase, parseOriginTrialTokens } from './build/html-plugin.ts';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
   version: string;
@@ -21,7 +22,7 @@ export default defineConfig(({ mode }) => {
       target: 'es2022',
       // The polyfill is unnecessary for Chrome and would add inline script handling.
       modulePreload: { polyfill: false },
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           main: fileURLToPath(new URL('./index.html', import.meta.url)),
           poc: fileURLToPath(new URL('./poc/index.html', import.meta.url)),
