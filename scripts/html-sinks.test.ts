@@ -1,8 +1,22 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { findHtmlSinks, scanDirs } from './html-sinks.mjs';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'sinks-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('findHtmlSinks', () => {
   it.each([
@@ -29,7 +43,7 @@ describe('findHtmlSinks', () => {
 
 describe('scanDirs', () => {
   it('scans nested source files and skips test files', () => {
-    const root = mkdtempSync(join(tmpdir(), 'sinks-'));
+    const root = makeTempDir();
     mkdirSync(join(root, 'nested'));
     writeFileSync(join(root, 'ok.ts'), 'el.textContent = x;');
     writeFileSync(join(root, 'nested', 'bad.ts'), 'el.innerHTML = x;');
@@ -41,7 +55,7 @@ describe('scanDirs', () => {
   });
 
   it('accepts individual files (e.g. index.html)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'sinks-'));
+    const root = makeTempDir();
     const html = join(root, 'index.html');
     writeFileSync(html, '<script>document.write("x")</script>');
     expect(scanDirs([html])).toEqual([{ file: html, line: 1, match: 'document.write(' }]);
