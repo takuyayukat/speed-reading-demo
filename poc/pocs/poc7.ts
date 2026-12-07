@@ -2,7 +2,7 @@
 import { errorInfo } from '../lib/ai';
 import { recognizeOnce } from '../lib/speech';
 import { compareJa, type JaComparison } from '../lib/text';
-import { type PocContext, type PocDefinition, throwIfAborted } from './types';
+import { type PocContext, type PocDefinition, throwIfAborted, withReadingCue } from './types';
 
 export const JA_SENTENCES = [
   { sentence: '私は毎朝コーヒーを飲みます。', reading: 'わたしはまいあさこーひーをのみます。' },
@@ -73,10 +73,19 @@ export async function runPoc7(ctx: PocContext): Promise<Record<string, unknown>>
       items.push({ ...s, skipped: true });
       continue;
     }
-    const outcome = await recognizeOnce(
-      rec.ctor,
-      { lang: 'ja-JP', processLocally, maxAlternatives: 3, signal: ctx.signal },
-      ctx.now,
+    const outcome = await withReadingCue(
+      ctx,
+      {
+        text: s.sentence,
+        lang: 'ja-JP',
+        note: `${i + 1}/${JA_SENTENCES.length}（${processLocally ? '端末内認識' : 'クラウド認識'}）`,
+      },
+      (hooks) =>
+        recognizeOnce(
+          rec.ctor,
+          { lang: 'ja-JP', processLocally, maxAlternatives: 3, signal: ctx.signal, ...hooks },
+          ctx.now,
+        ),
     );
     const alternatives: AlternativeComparison[] = outcome.alternatives.map((a) => ({
       transcript: a.transcript,

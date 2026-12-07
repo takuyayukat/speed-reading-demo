@@ -17,6 +17,8 @@ export interface MockLMOptions {
   createError?: Error;
   /** chunks for promptStreaming(); default: the text split in two */
   chunk?: (text: string) => string[];
+  /** true: prompt() / promptStreaming() ignore their AbortSignal (a generation that keeps running) */
+  ignoreSignal?: boolean;
 }
 
 export interface MockLM extends LMStatic {
@@ -24,6 +26,7 @@ export interface MockLM extends LMStatic {
     availability: number;
     create: LanguageModelCreateOptions[];
     prompts: LanguageModelPrompt[];
+    destroy: number;
   };
 }
 
@@ -39,8 +42,10 @@ function withSignal<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
 }
 
 export function createMockLM(opts: MockLMOptions = {}): MockLM {
-  const calls: MockLM['calls'] = { availability: 0, create: [], prompts: [] };
+  const calls: MockLM['calls'] = { availability: 0, create: [], prompts: [], destroy: 0 };
   const respond = opts.respond ?? (() => 'ok');
+  const promptSignal = (options?: LanguageModelPromptOptions) =>
+    opts.ignoreSignal ? undefined : options?.signal;
   const chunk =
     opts.chunk ??
     ((text: string) => {
@@ -63,14 +68,14 @@ export function createMockLM(opts: MockLMOptions = {}): MockLM {
           calls.prompts.push(input);
           return withSignal(
             (async () => respond(input, options, createOptions))(),
-            options?.signal,
+            promptSignal(options),
           );
         },
         promptStreaming(input, options) {
           calls.prompts.push(input);
           const text = withSignal(
             (async () => respond(input, options, createOptions))(),
-            options?.signal,
+            promptSignal(options),
           );
           return new ReadableStream<string>({
             async start(controller) {
@@ -83,7 +88,9 @@ export function createMockLM(opts: MockLMOptions = {}): MockLM {
             },
           });
         },
-        destroy() {},
+        destroy() {
+          calls.destroy += 1;
+        },
       };
       return session;
     },

@@ -86,7 +86,7 @@ export function toJson(value: unknown, indent = 2): string {
   }
 }
 
-/** Keys whose values are long texts or lists; dropped from the paste-friendly summary. */
+/** Keys whose values tend to be long texts or lists; dropped from the summary when long. */
 export const BULKY_KEYS = new Set([
   'text',
   'raw',
@@ -99,17 +99,31 @@ export const BULKY_KEYS = new Set([
   'output',
 ]);
 
-/** Paste-friendly copy of a report: bulky keys become "[omitted: N chars]". */
+/** Values whose JSON is longer than this may be omitted from the summary. */
+export const SUMMARY_MAX_CHARS = 200;
+
+/**
+ * Paste-friendly copy of a report. Only long values become "[omitted: N chars]" (N = string
+ * length, or JSON length for lists / objects): any string longer than SUMMARY_MAX_CHARS (generated text), and lists / objects under
+ * BULKY_KEYS that are that long. Short values (availability, error names, language tags) are
+ * always kept, whatever their key.
+ */
 export function summarizeReport(value: unknown): unknown {
-  const walk = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(walk);
+  const omitted = (x: unknown): string | null => {
+    const len = typeof x === 'string' ? x.length : (JSON.stringify(x)?.length ?? 0);
+    return len > SUMMARY_MAX_CHARS ? `[omitted: ${len} chars]` : null;
+  };
+  const walk = (v: unknown, key: string | null): unknown => {
+    if (typeof v === 'string') return omitted(v) ?? v;
     if (typeof v !== 'object' || v === null) return v;
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) {
-      out[k] =
-        BULKY_KEYS.has(k) && x != null ? `[omitted: ${JSON.stringify(x).length} chars]` : walk(x);
+    if (key !== null && BULKY_KEYS.has(key)) {
+      const o = omitted(v);
+      if (o) return o;
     }
+    if (Array.isArray(v)) return v.map((x) => walk(x, null));
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) out[k] = walk(x, k);
     return out;
   };
-  return walk(toPlain(value));
+  return walk(toPlain(value), null);
 }

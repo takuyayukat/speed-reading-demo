@@ -3,7 +3,7 @@ import { AUDIO_INPUT_OPTIONS, type LMStatic } from '../lib/ai';
 import type { SpeechRecognitionCtor, SpeechRecognitionLike } from '../lib/speech';
 import { createMockLM, promptText, steppingClock } from '../lib/testing/mock-lm';
 import { orderForRunAll, RUN_ALL_ORDER } from './index';
-import { runPoc1 } from './poc1';
+import { constraintTrial, runPoc1, timeoutFromOption } from './poc1';
 import {
   categoryFor,
   checkQuestions,
@@ -17,8 +17,8 @@ import {
 import { localSkipReason, runPoc3 } from './poc3';
 import { attachPunctuation, segmentJapanese, segmentStats } from './poc4';
 import { recordWhile, trackInfo } from './poc6';
-import { bestAlternative, tally } from './poc7';
-import type { PocContext } from './types';
+import { bestAlternative, JA_SENTENCES, runPoc7, tally } from './poc7';
+import { type PocContext, type ReadingCue, type ReadingCueOptions, withReadingCue } from './types';
 
 /** PoC results are free-form JSON; tests read them by path. */
 // biome-ignore lint/suspicious/noExplicitAny: deep access into free-form JSON results in tests
@@ -177,6 +177,41 @@ describe('PoC-1', () => {
     expect(checked).toContainEqual(AUDIO_INPUT_OPTIONS);
     expect(r.availability.audioInputOptions).toEqual(AUDIO_INPUT_OPTIONS);
   });
+
+  it('times out a generation that ignores its signal and records timeout + elapsed ms', async () => {
+    const lm = createMockLM({ respond: () => never(), ignoreSignal: true });
+    const r = (await constraintTrial(ctx(lm), 'contradicting', 'Create 2 questions.', 20)) as Json;
+    expect(r.outcome).toBe('timeout');
+    expect(r.ok).toBe(false);
+    expect(r.error.name).toBe('TimeoutError');
+    expect(typeof r.ms).toBe('number');
+    expect(r.timeoutMs).toBe(20);
+    expect(lm.calls.destroy).toBe(1);
+  });
+
+  it('records outcome ok / skipped for normal trials', async () => {
+    const ok = (await constraintTrial(
+      ctx(generatorLM()),
+      'x',
+      'Create 3 questions.',
+      1000,
+    )) as Json;
+    expect(ok.outcome).toBe('ok');
+    const skipped = (await constraintTrial(
+      ctx(generatorLM({ availability: 'downloadable' })),
+      'x',
+      'Create 3 questions.',
+      1000,
+    )) as Json;
+    expect(skipped.outcome).toBe('skipped');
+  });
+
+  it('reads the timeout option (seconds, at least 10, default 180)', () => {
+    expect(timeoutFromOption(undefined)).toBe(180_000);
+    expect(timeoutFromOption('60')).toBe(60_000);
+    expect(timeoutFromOption('1')).toBe(10_000);
+    expect(timeoutFromOption('abc')).toBe(180_000);
+  });
 });
 
 describe('PoC-2 runExercise', () => {
@@ -240,6 +275,23 @@ describe('PoC-2 runExercise', () => {
     expect(r.outcome).toBe('timeout');
     expect(r.failedStage).toBe('questions');
     expect(r.error.name).toBe('TimeoutError');
+  });
+
+  it('times out even when the model ignores the signal mid-generation', async () => {
+    const lm = createMockLM({
+      respond: (_i, o) =>
+        JSON.stringify(o?.responseConstraint ?? {}).includes('"paragraphs"')
+          ? JSON.stringify(PASSAGE)
+          : never(),
+      ignoreSignal: true,
+    });
+    const r = (await runExercise(lm, 'en', 'short', 'x', signal(), steppingClock(1), {
+      timeoutMs: 20,
+    })) as Json;
+    expect(r.outcome).toBe('timeout');
+    expect(r.failedStage).toBe('questions');
+    expect(typeof r.totalMs).toBe('number');
+    expect(lm.calls.destroy).toBe(2);
   });
 
   it('records other errors with the failing stage', async () => {
@@ -462,6 +514,99 @@ const sayHello = (rec: SpeechRecognitionLike) => {
   });
   rec.onend?.();
 };
+
+/** Fake reading display: records what is shown and whether it is open while recognizing. */
+function fakeReading() {
+  const shown: ReadingCueOptions[] = [];
+  const listening: number[] = [];
+  let open = false;
+  const openDuringRecognition: boolean[] = [];
+  const stop = new AbortController();
+  return {
+    shown,
+    listening,
+    openDuringRecognition,
+    stop,
+    /** wraps a recognition script to record whether the display was open at that time */
+    script: (inner: (rec: SpeechRecognitionLike) => void) => (rec: SpeechRecognitionLike) => {
+      openDuringRecognition.push(open);
+      inner(rec);
+    },
+    showReading: (cue: ReadingCueOptions): ReadingCue => {
+      shown.push(cue);
+      open = true;
+      return {
+        stopSignal: stop.signal,
+        listening: (ms) => listening.push(ms),
+        close: () => {
+          open = false;
+        },
+      };
+    },
+    isOpen: () => open,
+  };
+}
+
+describe('reading display (U1)', () => {
+  it('PoC-3 keeps the sentence on screen while recognizing, then closes it', async () => {
+    const view = fakeReading();
+    const ctor = recCtor(view.script(sayHello), { available: async () => 'available' });
+    await runPoc3(
+      ctx(
+        undefined,
+        { testLocales: 'ja-JP' },
+        { recognition: { ctor, name: 'SpeechRecognition' }, showReading: view.showReading },
+      ),
+    );
+    expect(view.shown.map((c) => [c.text, c.lang])).toEqual([
+      ['今日はとてもいい天気ですね。', 'ja-JP'],
+      ['今日はとてもいい天気ですね。', 'ja-JP'],
+    ]);
+    expect(view.shown.map((c) => c.note)).toEqual(['端末内認識', 'クラウド認識']);
+    expect(view.openDuringRecognition).toEqual([true, true]);
+    expect(view.listening).toEqual([15000, 15000]);
+    expect(view.isOpen()).toBe(false);
+  });
+
+  it('PoC-7 shows each sentence while recognizing and "終了" stops listening', async () => {
+    const view = fakeReading();
+    const stopped: boolean[] = [];
+    const ctor = recCtor(
+      view.script((rec) => {
+        rec.onstart?.();
+        rec.stop = () => {
+          stopped.push(true);
+          rec.onend?.();
+        };
+        // the user presses "終了" right away; stop() must end recognition
+        if (!view.stop.signal.aborted) view.stop.abort();
+        else rec.onend?.();
+      }),
+    );
+    const r = (await runPoc7(
+      ctx(
+        undefined,
+        {},
+        { recognition: { ctor, name: 'SpeechRecognition' }, showReading: view.showReading },
+      ),
+    )) as Json;
+    expect(view.shown.map((c) => c.text)).toEqual(JA_SENTENCES.map((s) => s.sentence));
+    expect(view.openDuringRecognition.every(Boolean)).toBe(true);
+    expect(stopped).toEqual([true]);
+    expect(r.items).toHaveLength(JA_SENTENCES.length);
+    expect(view.isOpen()).toBe(false);
+  });
+
+  it('closes the display even when recognition throws', async () => {
+    const view = fakeReading();
+    await expect(
+      withReadingCue({ showReading: view.showReading }, { text: 'a', lang: 'en' }, async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(view.isOpen()).toBe(false);
+  });
+});
 
 describe('PoC-3', () => {
   it('localSkipReason', () => {

@@ -2,11 +2,14 @@
 // English system prompt + non-English I/O, responseConstraint effectiveness (design.md §14).
 import {
   AUDIO_INPUT_OPTIONS,
-  createIfAvailable,
+  DEFAULT_PROMPT_TIMEOUT_MS,
   errorInfo,
-  skipReason,
+  type LMSession,
+  type LMStatic,
+  runInSession,
   textLanguageOptions,
   timed,
+  withTimeout,
 } from '../lib/ai';
 import {
   buildCandidates,
@@ -24,68 +27,82 @@ const SHORT_PASSAGE =
   'In 2019, Mia Larsen opened a small bakery in Bergen. She sells 40 cinnamon rolls every morning. ' +
   'Her brother Jonas delivers bread by bicycle to six cafes near the harbor.';
 
-async function comboCreate(ctx: PocContext): Promise<Record<string, unknown>> {
+export type TrialOutcome = 'ok' | 'skipped' | 'timeout' | 'aborted' | 'error';
+
+/**
+ * Runs one generation (create + prompt) bounded by `timeoutMs` and records how it ended.
+ * A timeout stops generation (session.destroy()) and is recorded as outcome 'timeout' with the
+ * elapsed `ms`, even if prompt() ignores its signal.
+ */
+export async function generationTrial<T extends Record<string, unknown>>(
+  ctx: PocContext,
+  lm: LMStatic,
+  options: LanguageModelCreateOptions,
+  timeoutMs: number,
+  fn: (s: LMSession, signal: AbortSignal) => Promise<T>,
+): Promise<Record<string, unknown>> {
+  const signal = withTimeout(ctx.signal, timeoutMs);
+  const r = await timed(async () => {
+    const res = await runInSession(lm, options, signal, ctx.now, (s) => fn(s, signal));
+    if ('skipped' in res) return res;
+    return { ...res.value, contextWindow: res.contextWindow, contextUsage: res.contextUsage };
+  }, ctx.now);
+  let outcome: TrialOutcome;
+  if (r.ok) outcome = 'skipped' in r.value ? 'skipped' : 'ok';
+  else if (r.error.name === 'TimeoutError') outcome = 'timeout';
+  else outcome = ctx.signal.aborted ? 'aborted' : 'error';
+  return { outcome, timeoutMs, ...r };
+}
+
+async function comboCreate(ctx: PocContext, timeoutMs: number): Promise<Record<string, unknown>> {
   const lm = ctx.lm;
   if (!lm) return { skipped: 'no LanguageModel' };
   const inputs = ['en', 'ja', 'de'];
   const outputs = ['de', 'ja'];
-  const r = await timed(async () => {
-    const created = await createIfAvailable(lm, {
-      ...textLanguageOptions(inputs, outputs),
-      signal: ctx.signal,
-      initialPrompts: [
-        {
-          role: 'system',
-          content:
-            'You are a language tutor. Instructions are in English. Reply in the language requested by the user.',
-        },
-      ],
-    });
-    if (!created.session)
-      return { skipped: skipReason(created.availability), availability: created.availability };
-    const s = created.session;
-    try {
-      const output = await s.prompt(
-        'Write one short German sentence about cats, then its Japanese translation on the next line.',
-        { signal: ctx.signal },
-      );
-      return { output, contextWindow: s.contextWindow, contextUsage: s.contextUsage };
-    } finally {
-      s.destroy();
-    }
-  }, ctx.now);
+  const options: LanguageModelCreateOptions = {
+    ...textLanguageOptions(inputs, outputs),
+    initialPrompts: [
+      {
+        role: 'system',
+        content:
+          'You are a language tutor. Instructions are in English. Reply in the language requested by the user.',
+      },
+    ],
+  };
+  const r = await generationTrial(ctx, lm, options, timeoutMs, async (s, signal) => ({
+    output: await s.prompt(
+      'Write one short German sentence about cats, then its Japanese translation on the next line.',
+      { signal },
+    ),
+  }));
   return { inputs, outputs, ...r };
 }
 
 /** Asks for something that contradicts the schema to see whether the constraint wins. */
-async function constraintTrial(
+export async function constraintTrial(
   ctx: PocContext,
   label: string,
   instruction: string,
+  timeoutMs: number,
 ): Promise<Record<string, unknown>> {
   const lm = ctx.lm;
   if (!lm) return { label, skipped: 'no LanguageModel' };
   const expected = 3;
-  const r = await timed(async () => {
-    const created = await createIfAvailable(lm, {
-      ...textLanguageOptions(['en'], ['en']),
-      signal: ctx.signal,
-    });
-    if (!created.session)
-      return { skipped: skipReason(created.availability), availability: created.availability };
-    const s = created.session;
-    try {
+  const r = await generationTrial(
+    ctx,
+    lm,
+    textLanguageOptions(['en'], ['en']),
+    timeoutMs,
+    async (s, signal) => {
       const raw = await s.prompt(`${SHORT_PASSAGE}\n\n${instruction}`, {
         responseConstraint: questionsSchema(expected),
-        signal: ctx.signal,
+        signal,
       });
       const parsed = parseJson(raw);
       const validation = parsed.ok ? validateQuestions(parsed.value, expected) : parsed;
       return { raw, jsonOk: parsed.ok, schemaOk: validation.ok, violations: validation.errors };
-    } finally {
-      s.destroy();
-    }
-  }, ctx.now);
+    },
+  );
   return { label, expectedQuestions: expected, ...r };
 }
 
@@ -101,33 +118,29 @@ async function makeTone(): Promise<AudioBuffer> {
 }
 
 /** Audio prompt with a synthesized tone. availability() and create() get the same options. */
-async function audioPrompt(ctx: PocContext): Promise<Record<string, unknown>> {
+async function audioPrompt(ctx: PocContext, timeoutMs: number): Promise<Record<string, unknown>> {
   const lm = ctx.lm;
   if (!lm) return { skipped: 'no LanguageModel' };
-  return timed(async () => {
-    const created = await createIfAvailable(lm, { ...AUDIO_INPUT_OPTIONS, signal: ctx.signal });
-    if (!created.session) {
-      return { skipped: skipReason(created.availability), availability: created.availability };
-    }
-    const s = created.session;
-    try {
-      const output = await s.prompt(
-        [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', value: 'Describe this audio clip in one short sentence.' },
-              { type: 'audio', value: await makeTone() },
-            ],
-          },
-        ],
-        { signal: ctx.signal },
-      );
-      return { output };
-    } finally {
-      s.destroy();
-    }
-  }, ctx.now);
+  return generationTrial(ctx, lm, { ...AUDIO_INPUT_OPTIONS }, timeoutMs, async (s, signal) => ({
+    output: await s.prompt(
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', value: 'Describe this audio clip in one short sentence.' },
+            { type: 'audio', value: await makeTone() },
+          ],
+        },
+      ],
+      { signal },
+    ),
+  }));
+}
+
+/** Per-call timeout from the option (seconds, at least 10; default 180). */
+export function timeoutFromOption(value: string | undefined): number {
+  const sec = Number.parseInt(value ?? '', 10) || DEFAULT_PROMPT_TIMEOUT_MS / 1000;
+  return Math.max(10, sec) * 1000;
 }
 
 async function safeAvailability(
@@ -186,8 +199,9 @@ export async function runPoc1(ctx: PocContext): Promise<Record<string, unknown>>
   );
   throwIfAborted(ctx.signal);
 
+  const timeoutMs = timeoutFromOption(ctx.options.timeoutSec);
   ctx.log('英語のシステムプロンプト + 独・日の入出力で create() を試行中…');
-  const englishSystemPromptCombo = await comboCreate(ctx);
+  const englishSystemPromptCombo = await comboCreate(ctx, timeoutMs);
   throwIfAborted(ctx.signal);
 
   ctx.log('responseConstraint（minItems / enum）の効きを確認中…');
@@ -196,20 +210,27 @@ export async function runPoc1(ctx: PocContext): Promise<Record<string, unknown>>
       ctx,
       'consistent instruction',
       'Create 3 multiple-choice questions about the passage. Each has 4 choices; answerIndex is the correct choice (0-3); evidence is an exact quote.',
+      timeoutMs,
     ),
+  ];
+  throwIfAborted(ctx.signal);
+  responseConstraint.push(
     await constraintTrial(
       ctx,
       'contradicting instruction (asks 2 questions with 5 choices, answerIndex 1-5)',
       'Create 2 multiple-choice questions about the passage. Each must have 5 choices, and answerIndex must be between 1 and 5.',
+      timeoutMs,
     ),
-  ];
+  );
   throwIfAborted(ctx.signal);
 
   ctx.log('音声入力（1 秒の合成音）を試行中…');
-  const audioInputPrompt = await audioPrompt(ctx);
+  const audioInputPrompt = await audioPrompt(ctx, timeoutMs);
+  throwIfAborted(ctx.signal);
 
   return {
     apiPresent,
+    timeoutSec: timeoutMs / 1000,
     availability,
     languages: {
       base20: { count: CANDIDATE_LANGUAGES.length, totalMs: baseProbe.totalMs },
@@ -236,6 +257,13 @@ export const poc1: PocDefinition = {
   instructions: [
     'モデルが未ダウンロードの場合、生成を伴う項目は「skipped」になります。先に上の「AI を準備する」を押すと全項目を確認できます。',
   ],
-  options: [{ key: 'extraLangs', label: '追加で確認する言語（カンマ区切り）', defaultValue: '' }],
+  options: [
+    { key: 'extraLangs', label: '追加で確認する言語（カンマ区切り）', defaultValue: '' },
+    {
+      key: 'timeoutSec',
+      label: '生成 1 回あたりのタイムアウト（秒）',
+      defaultValue: String(DEFAULT_PROMPT_TIMEOUT_MS / 1000),
+    },
+  ],
   run: runPoc1,
 };

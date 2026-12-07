@@ -120,6 +120,35 @@ describe('recognizeOnce', () => {
     const r = await recognizeOnce(ctor, { lang: 'en-US', signal: ac.signal });
     expect(r.error).toEqual({ error: 'aborted', message: 'aborted by user' });
   });
+
+  it('"finished speaking" calls stop() and keeps the final result; reports listening start', async () => {
+    const stop = new AbortController();
+    const listening: number[] = [];
+    const ctor = mockCtor((rec) => {
+      rec.onstart?.();
+      rec.stop = () => {
+        rec.onresult?.({
+          resultIndex: 0,
+          results: {
+            length: 1,
+            0: { isFinal: true, length: 1, 0: { transcript: 'hi', confidence: 1 } },
+          },
+        });
+        rec.onend?.();
+      };
+      stop.abort();
+    });
+    const r = await recognizeOnce(ctor, {
+      lang: 'en-US',
+      timeoutMs: 1234,
+      stopSignal: stop.signal,
+      onListening: (ms) => listening.push(ms),
+    });
+    expect(listening).toEqual([1234]);
+    expect(r.alternatives).toEqual([{ transcript: 'hi', confidence: 1 }]);
+    expect(r.error).toBeUndefined();
+    expect(r.events.map((e) => e.type)).toEqual(['start', 'user-stop', 'result', 'end']);
+  });
 });
 
 describe('speakOnce', () => {

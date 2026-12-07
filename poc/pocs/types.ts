@@ -16,6 +16,11 @@ export interface PocContext {
    * Used before anything that needs the user's voice, sound or a download.
    */
   waitForUser(message: string, startLabel?: string): Promise<boolean>;
+  /**
+   * Shows the sentence to read aloud (large), with a "recording" indicator, the remaining time
+   * and a "finished" button, while recording / recognition runs. Optional (tests, headless).
+   */
+  showReading?(cue: ReadingCueOptions): ReadingCue;
   signal: AbortSignal;
   now: Clock;
   /** LanguageModel global (undefined when the API is missing). */
@@ -32,6 +37,44 @@ export interface PocContext {
   frames?: { raf: RafFn; cancel: CancelRafFn };
   /** Data shared between PoCs in one page session (e.g. PoC-2 passages reused by PoC-4). */
   shared: { passages: { lang: string; text: string }[] };
+}
+
+export interface ReadingCueOptions {
+  /** The sentence the user reads aloud. */
+  text: string;
+  /** BCP 47 tag of the sentence (sets lang on the display). */
+  lang: string;
+  /** Short note such as "端末内認識" / "クラウド認識" / "1 回目". */
+  note?: string;
+}
+
+export interface ReadingCue {
+  /** Aborts when the user presses "終了" (finished speaking). */
+  readonly stopSignal: AbortSignal;
+  /** The recognizer started listening; starts the remaining-time countdown. */
+  listening(timeoutMs: number): void;
+  /** Hides the display. */
+  close(): void;
+}
+
+/**
+ * Keeps the sentence on screen while `fn` records / recognizes, and wires the display's
+ * "finished" button and countdown into recognizeOnce() options.
+ */
+export async function withReadingCue<T>(
+  ctx: Pick<PocContext, 'showReading'>,
+  cue: ReadingCueOptions,
+  fn: (hooks: { stopSignal?: AbortSignal; onListening: (timeoutMs: number) => void }) => Promise<T>,
+): Promise<T> {
+  const shown = ctx.showReading?.(cue);
+  try {
+    return await fn({
+      stopSignal: shown?.stopSignal,
+      onListening: (ms) => shown?.listening(ms),
+    });
+  } finally {
+    shown?.close();
+  }
 }
 
 export interface PocOption {

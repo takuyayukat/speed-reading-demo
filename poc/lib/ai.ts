@@ -82,6 +82,60 @@ export function withTimeout(signal: AbortSignal, ms: number): AbortSignal {
   return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 }
 
+/** Default per-call timeout for generation (create + prompt). */
+export const DEFAULT_PROMPT_TIMEOUT_MS = 180_000;
+
+/**
+ * Settles as soon as `signal` aborts, even when `work` ignores the signal (a prompt() that keeps
+ * generating). `onAbort` runs once at that moment (e.g. session.destroy() to stop generation).
+ * Rejects with the signal's reason (TimeoutError / AbortError).
+ */
+export function raceSignal<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  onAbort?: () => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = (): void => {
+      try {
+        onAbort?.();
+      } catch {
+        // cleanup failures must not hide the timeout / abort itself
+      }
+      reject(signal.reason);
+    };
+    if (signal.aborted) {
+      work.catch(() => undefined);
+      abort();
+      return;
+    }
+    signal.addEventListener('abort', abort, { once: true });
+    work.then(
+      (v) => {
+        signal.removeEventListener('abort', abort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', abort);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Runs availability() but gives up after `ms` (returns "error: TimeoutError"); never throws. */
+export async function availabilityWithin(
+  lm: LMStatic,
+  options: LanguageModelCreateCoreOptions,
+  ms: number,
+): Promise<string> {
+  try {
+    return await raceSignal(lm.availability(options), AbortSignal.timeout(ms));
+  } catch (e) {
+    return `error: ${errorInfo(e).name}`;
+  }
+}
+
 export interface StreamResult {
   text: string;
   firstChunkMs: number | null;
@@ -131,6 +185,51 @@ export async function createIfAvailable(
   const availability = await lm.availability(core);
   if (availability !== 'available') return { session: null, availability };
   return { session: await lm.create(options), availability };
+}
+
+export type SessionResult<T> =
+  | { skipped: string; availability: Availability }
+  | { value: T; createMs: number; contextWindow?: number; contextUsage?: number };
+
+/**
+ * Creates a session only if available (createIfAvailable), runs fn and destroys the session.
+ * Both create() and fn are bounded by `signal`: when it aborts (timeout or user), the session is
+ * destroyed to stop generation and the call rejects with the signal's reason right away, even if
+ * prompt() itself does not react to the signal.
+ */
+export async function runInSession<T>(
+  lm: LMStatic,
+  options: LanguageModelCreateOptions,
+  signal: AbortSignal,
+  now: Clock,
+  fn: (s: LMSession) => Promise<T>,
+): Promise<SessionResult<T>> {
+  const t = now();
+  const creating = createIfAvailable(lm, { ...options, signal });
+  const created = await raceSignal(creating, signal, () => {
+    // a create() that finishes after the abort must not leave a session behind
+    creating.then(
+      (c) => c.session?.destroy(),
+      () => undefined,
+    );
+  });
+  if (!created.session) {
+    return { skipped: skipReason(created.availability), availability: created.availability };
+  }
+  const createMs = round(now() - t);
+  const s = created.session;
+  let destroyed = false;
+  const destroy = (): void => {
+    if (destroyed) return;
+    destroyed = true;
+    s.destroy();
+  };
+  try {
+    const value = await raceSignal(fn(s), signal, destroy);
+    return { value, createMs, contextWindow: s.contextWindow, contextUsage: s.contextUsage };
+  } finally {
+    destroy();
+  }
 }
 
 export const NOT_DOWNLOADED_REASON =

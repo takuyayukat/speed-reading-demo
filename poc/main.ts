@@ -1,26 +1,27 @@
 import './style.css';
 import {
   AUDIO_INPUT_OPTIONS,
+  availabilityWithin,
   errorInfo,
   getLanguageModel,
   prepareModel,
   textLanguageOptions,
 } from './lib/ai';
 import { collectEnvironment } from './lib/env';
-import { buildReport, type PocId, type PocResult, summarizeReport, toJson } from './lib/report';
+import { type PocResult, summarizeReport, toJson } from './lib/report';
+import { createReportStore } from './lib/report-store';
 import { getRecognitionCtor, loadVoices } from './lib/speech';
 import { ESTIMATES, orderForRunAll, POCS } from './pocs';
-import type { PocContext, PocDefinition } from './pocs/types';
+import type { PocContext, PocDefinition, ReadingCue, ReadingCueOptions } from './pocs/types';
 import { downloadText, h, jsonBox } from './ui';
 
 const APP_VERSION = __APP_VERSION__;
 const SOURCE_URL = 'https://github.com/takuyayukat/speed-reading-demo';
 const POLICY_URL = 'https://policies.google.com/terms/generative-ai/use-policy';
+/** availability() normally answers instantly; never let a slow one block the report refresh. */
+const AVAILABILITY_CHECK_MS = 10_000;
 
 const state = {
-  environment: null as unknown,
-  modelAvailability: null as unknown,
-  results: {} as Partial<Record<PocId, PocResult>>,
   running: false,
   controller: null as AbortController | null,
   shared: { passages: [] as { lang: string; text: string }[] },
@@ -61,6 +62,70 @@ function closePrompt(value: boolean): void {
 promptStart.addEventListener('click', () => closePrompt(true));
 promptSkip.addEventListener('click', () => closePrompt(false));
 
+// ---------- reading display (stays on screen while recording / recognizing) ----------
+const readingNote = h('span');
+const readingRemaining = h('span', { class: 'reading-remaining' });
+const readingText = h('p', { class: 'reading-text' });
+const readingStop = h('button', { type: 'button', class: 'primary', text: '終了（話し終えた）' });
+const readingPanel = h(
+  'section',
+  { class: 'reading', hidden: true, 'aria-live': 'polite' },
+  h(
+    'p',
+    { class: 'reading-status' },
+    h('span', { class: 'rec-dot', text: '● 録音・認識中' }),
+    readingNote,
+    readingRemaining,
+  ),
+  h('p', { class: 'muted', text: '次の文を読み上げてください:' }),
+  readingText,
+  h('div', { class: 'row' }, readingStop),
+);
+let readingTimer: ReturnType<typeof setInterval> | undefined;
+let readingStopController: AbortController | null = null;
+readingStop.addEventListener('click', () => {
+  readingStop.disabled = true;
+  readingRemaining.textContent = '認識結果を待っています…';
+  readingStopController?.abort();
+});
+
+function showReading(cue: ReadingCueOptions): ReadingCue {
+  clearInterval(readingTimer);
+  const controller = new AbortController();
+  readingStopController = controller;
+  readingText.textContent = cue.text;
+  readingText.lang = cue.lang;
+  readingNote.textContent = cue.note ?? '';
+  readingRemaining.textContent = 'マイクを準備中…';
+  readingStop.disabled = false;
+  readingPanel.hidden = false;
+  readingPanel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  return {
+    stopSignal: controller.signal,
+    listening(timeoutMs) {
+      if (controller.signal.aborted) return;
+      const end = performance.now() + timeoutMs;
+      const tick = (): void => {
+        if (controller.signal.aborted) {
+          clearInterval(readingTimer);
+          return;
+        }
+        const sec = Math.max(0, Math.ceil((end - performance.now()) / 1000));
+        readingRemaining.textContent = `残り ${sec} 秒`;
+      };
+      tick();
+      clearInterval(readingTimer);
+      readingTimer = setInterval(tick, 250);
+    },
+    close() {
+      if (readingStopController !== controller) return;
+      clearInterval(readingTimer);
+      readingStopController = null;
+      readingPanel.hidden = true;
+    },
+  };
+}
+
 // ---------- self-declaration (flags cannot be detected by the page) ----------
 const noFlagsCheckbox = h('input', { type: 'checkbox', id: 'decl-no-flags' });
 noFlagsCheckbox.addEventListener('change', () => refreshReport());
@@ -68,22 +133,19 @@ noFlagsCheckbox.addEventListener('change', () => refreshReport());
 // ---------- combined report ----------
 const reportBox = jsonBox('全結果の JSON');
 const summaryBox = jsonBox('貼り付け用の要約 JSON');
-function currentReport() {
-  return buildReport({
-    appVersion: APP_VERSION,
-    generatedAt: new Date(),
-    environment: state.environment,
-    results: state.results,
-    modelAvailability: state.modelAvailability,
-    declarations: { noChromeFlagsChanged: noFlagsCheckbox.checked },
-  });
-}
+let lastReportJson = '';
+const store = createReportStore({
+  appVersion: APP_VERSION,
+  declarations: () => ({ noChromeFlagsChanged: noFlagsCheckbox.checked }),
+  render(report) {
+    lastReportJson = toJson(report);
+    reportBox.set(lastReportJson);
+    summaryBox.set(toJson(summarizeReport(report)));
+  },
+});
 function refreshReport(): string {
-  const report = currentReport();
-  const json = toJson(report);
-  reportBox.set(json);
-  summaryBox.set(toJson(summarizeReport(report)));
-  return json;
+  store.refresh();
+  return lastReportJson;
 }
 
 // ---------- model preparation (the only place that may start a download) ----------
@@ -104,25 +166,19 @@ const TEXT_OPTIONS = textLanguageOptions(['en', 'ja'], ['en', 'ja']);
 async function refreshModelStatus(): Promise<void> {
   const lm = getLanguageModel();
   if (!lm) {
-    state.modelAvailability = { api: false, checkedAt: new Date().toISOString() };
+    store.setModelAvailability({ api: false, checkedAt: new Date().toISOString() });
     modelStatus.textContent =
       '✗ LanguageModel（Prompt API）がこのページでは使えません。デスクトップ版 Chrome 148 以降が必要です。';
     prepareText.disabled = true;
     prepareAudio.disabled = true;
-    refreshReport();
     return;
   }
-  const check = async (o: LanguageModelCreateCoreOptions): Promise<string> => {
-    try {
-      return await lm.availability(o);
-    } catch (e) {
-      return `error: ${errorInfo(e).name}`;
-    }
-  };
-  const [text, audio] = await Promise.all([check(TEXT_OPTIONS), check(AUDIO_INPUT_OPTIONS)]);
-  state.modelAvailability = { text, audio, checkedAt: new Date().toISOString() };
+  const [text, audio] = await Promise.all([
+    availabilityWithin(lm, TEXT_OPTIONS, AVAILABILITY_CHECK_MS),
+    availabilityWithin(lm, AUDIO_INPUT_OPTIONS, AVAILABILITY_CHECK_MS),
+  ]);
+  store.setModelAvailability({ text, audio, checkedAt: new Date().toISOString() });
   modelStatus.textContent = `テキスト（en/ja）: ${text} ／ 音声入力: ${audio}（available = 使える、downloadable / downloading = 準備ボタンが必要、unavailable = この端末では不可）`;
-  refreshReport();
 }
 
 async function prepare(options: LanguageModelCreateCoreOptions, label: string): Promise<void> {
@@ -250,6 +306,7 @@ async function execute(card: Card, controller: AbortController): Promise<void> {
       card.json.set(toJson({ status: 'running', partial: data }));
     },
     waitForUser,
+    showReading,
     signal: controller.signal,
     now: () => performance.now(),
     lm: getLanguageModel(),
@@ -285,7 +342,8 @@ async function execute(card: Card, controller: AbortController): Promise<void> {
       error: err,
     };
   }
-  state.results[card.def.id] = result;
+  // update the combined report right away (B3: it must not wait for anything else)
+  store.setResult(card.def.id, result);
   card.status.textContent = result.status;
   card.log.textContent = result.error ? `${result.error.name}: ${result.error.message}` : '完了';
   card.json.set(toJson(result));
@@ -321,6 +379,7 @@ runAll.addEventListener('click', async () => {
     }
   } finally {
     setRunning(false);
+    refreshReport();
   }
 });
 abortButton.addEventListener('click', () => {
@@ -385,6 +444,7 @@ app.append(
     }),
   ),
   promptPanel,
+  readingPanel,
   h(
     'section',
     { class: 'card' },
@@ -427,10 +487,5 @@ app.append(
 refreshReport();
 void refreshModelStatus();
 void collectEnvironment(APP_VERSION)
-  .then((env) => {
-    state.environment = env;
-  })
-  .catch((e) => {
-    state.environment = { error: errorInfo(e) };
-  })
-  .finally(refreshReport);
+  .then((env) => store.setEnvironment(env))
+  .catch((e) => store.setEnvironment({ error: errorInfo(e) }));

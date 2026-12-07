@@ -2,7 +2,7 @@
 import { errorInfo, round } from '../lib/ai';
 import { audioLevels, type RecognizeOutcome, recognizeOnce } from '../lib/speech';
 import { phraseFor } from './poc3';
-import { type PocContext, type PocDefinition, throwIfAborted } from './types';
+import { type PocContext, type PocDefinition, throwIfAborted, withReadingCue } from './types';
 
 interface Levels {
   peak: number;
@@ -150,10 +150,15 @@ export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>>
     const info = trackInfo(track, ctx.options.includeDeviceLabel === 'yes');
 
     ctx.log('1 回目: 録音 + 音声認識（認識側は既定のマイク）');
-    const separateMic = await recordWhile(
-      stream,
-      () => recognizeOnce(rec.ctor, { lang: locale, signal: ctx.signal }, ctx.now),
-      ctx.now,
+    const separateMic = await withReadingCue(
+      ctx,
+      { text: phrase, lang: locale, note: '1 回目（録音 + 音声認識）' },
+      (hooks) =>
+        recordWhile(
+          stream,
+          () => recognizeOnce(rec.ctor, { lang: locale, signal: ctx.signal, ...hooks }, ctx.now),
+          ctx.now,
+        ),
     );
     throwIfAborted(ctx.signal);
 
@@ -163,10 +168,20 @@ export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>>
     );
     const sharedTrack =
       go2 && track
-        ? await recordWhile(
-            stream,
-            () => recognizeOnce(rec.ctor, { lang: locale, track, signal: ctx.signal }, ctx.now),
-            ctx.now,
+        ? await withReadingCue(
+            ctx,
+            { text: phrase, lang: locale, note: '2 回目（同じマイクのトラックで認識）' },
+            (hooks) =>
+              recordWhile(
+                stream,
+                () =>
+                  recognizeOnce(
+                    rec.ctor,
+                    { lang: locale, track, signal: ctx.signal, ...hooks },
+                    ctx.now,
+                  ),
+                ctx.now,
+              ),
           )
         : 'skipped';
     ctx.partial({ locale, phrase, track: info, separateMic, sharedTrack });

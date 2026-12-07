@@ -2,11 +2,10 @@
 // (design-speed-reading.md §3.2), frame drops during inference, 5 example sentences.
 import {
   type Clock,
-  createIfAvailable,
   errorInfo,
-  type LMSession,
   type LMStatic,
   round,
+  runInSession,
   skipReason,
   streamPrompt,
   textLanguageOptions,
@@ -130,38 +129,6 @@ export function checkQuestions(
   });
 }
 
-interface SessionInfo {
-  createMs: number;
-  contextWindow?: number;
-  contextUsage?: number;
-}
-
-type SessionResult<T> =
-  | { skipped: string; availability: Availability }
-  | ({ value: T } & SessionInfo);
-
-/** Creates a session only if available, runs fn, records create time and context usage. */
-async function withSession<T>(
-  lm: LMStatic,
-  options: LanguageModelCreateOptions,
-  now: Clock,
-  fn: (s: LMSession) => Promise<T>,
-): Promise<SessionResult<T>> {
-  const t = now();
-  const created = await createIfAvailable(lm, options);
-  if (!created.session) {
-    return { skipped: skipReason(created.availability), availability: created.availability };
-  }
-  const createMs = round(now() - t);
-  const s = created.session;
-  try {
-    const value = await fn(s);
-    return { value, createMs, contextWindow: s.contextWindow, contextUsage: s.contextUsage };
-  } finally {
-    s.destroy();
-  }
-}
-
 function sessionOptions(
   lang: string,
   signal: AbortSignal,
@@ -217,8 +184,12 @@ export async function runExercise(
     // ① passage (streaming)
     const p = passagePrompt(lang, length, category);
     const pSignal = begin('passage');
-    const passage = await withSession(lm, sessionOptions(lang, pSignal, p.system), now, (s) =>
-      streamPrompt(s, p.user, { responseConstraint: passageSchema, signal: pSignal }, now),
+    const passage = await runInSession(
+      lm,
+      sessionOptions(lang, pSignal, p.system),
+      pSignal,
+      now,
+      (s) => streamPrompt(s, p.user, { responseConstraint: passageSchema, signal: pSignal }, now),
     );
     if ('skipped' in passage) {
       result.skipped = passage.skipped;
@@ -252,11 +223,16 @@ export async function runExercise(
     // ② questions
     const qSignal = begin('questions');
     const qStart = now();
-    const questions = await withSession(lm, sessionOptions(lang, qSignal, null), now, (s) =>
-      s.prompt(questionsPrompt(lang, passageText, QUESTION_COUNT), {
-        responseConstraint: questionsSchema(QUESTION_COUNT),
-        signal: qSignal,
-      }),
+    const questions = await runInSession(
+      lm,
+      sessionOptions(lang, qSignal, null),
+      qSignal,
+      now,
+      (s) =>
+        s.prompt(questionsPrompt(lang, passageText, QUESTION_COUNT), {
+          responseConstraint: questionsSchema(QUESTION_COUNT),
+          signal: qSignal,
+        }),
     );
     if ('skipped' in questions) {
       result.skipped = questions.skipped;
@@ -280,11 +256,16 @@ export async function runExercise(
     if (qs.length > 0) {
       const sSignal = begin('solve');
       const sStart = now();
-      const solved = await withSession(lm, sessionOptions(lang, sSignal, null), now, (s) =>
-        s.prompt(solvePrompt(passageText, qs), {
-          responseConstraint: answersSchema(qs.length),
-          signal: sSignal,
-        }),
+      const solved = await runInSession(
+        lm,
+        sessionOptions(lang, sSignal, null),
+        sSignal,
+        now,
+        (s) =>
+          s.prompt(solvePrompt(passageText, qs), {
+            responseConstraint: answersSchema(qs.length),
+            signal: sSignal,
+          }),
       );
       if ('skipped' in solved) {
         result.skipped = solved.skipped;
@@ -332,7 +313,7 @@ export async function runExamples(
   const base = { learn, explain };
   const callSignal = withTimeout(signal, timeoutMs);
   try {
-    const r = await withSession(
+    const r = await runInSession(
       lm,
       {
         ...textLanguageOptions(['en', explain, learn], [learn, explain]),
@@ -344,6 +325,7 @@ export async function runExamples(
           },
         ],
       },
+      callSignal,
       now,
       (s) =>
         s.prompt(

@@ -104,6 +104,41 @@ footer {
   font-size: 1.1rem;
 }
 
+.reading {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--prompt-bg);
+  border: 3px solid #d93025;
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+}
+
+.reading-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 0 0 8px;
+  font-weight: bold;
+}
+
+.reading-status .rec-dot {
+  color: #d93025;
+}
+
+.reading-text {
+  font-size: clamp(1.5rem, 4vw, 2.4rem);
+  line-height: 1.5;
+  margin: 8px 0 12px;
+  white-space: pre-wrap;
+}
+
+.reading-remaining {
+  font-variant-numeric: tabular-nums;
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;

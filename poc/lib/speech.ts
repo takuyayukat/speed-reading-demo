@@ -61,6 +61,13 @@ export interface RecognizeOptions {
   startTimeoutMs?: number;
   track?: MediaStreamTrack;
   signal?: AbortSignal;
+  /**
+   * "Finished speaking" from the user: calls stop() (not abort()), so the recognizer still
+   * delivers the result for what was said.
+   */
+  stopSignal?: AbortSignal;
+  /** Called once when the recognizer starts listening (the listening timeout starts here). */
+  onListening?: (timeoutMs: number) => void;
 }
 
 export interface RecognizeOutcome {
@@ -112,6 +119,7 @@ export function recognizeOnce(
       finished = true;
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
+      opts.stopSignal?.removeEventListener('abort', onStop);
       outcome.durationMs = round(now() - start);
       resolve(outcome);
     };
@@ -128,15 +136,22 @@ export function recognizeOnce(
     const onStarted = (): void => {
       if (started) return;
       started = true;
-      arm(opts.timeoutMs ?? 15000, 'while-listening');
+      const listenMs = opts.timeoutMs ?? 15000;
+      arm(listenMs, 'while-listening');
+      opts.onListening?.(listenMs);
     };
     const onAbort = (): void => {
       outcome.error = { error: 'aborted', message: 'aborted by user' };
       rec.abort();
       finish();
     };
+    const onStop = (): void => {
+      mark('user-stop');
+      rec.stop();
+    };
     arm(opts.startTimeoutMs ?? 60000, 'before-start');
     opts.signal?.addEventListener('abort', onAbort);
+    opts.stopSignal?.addEventListener('abort', onStop, { once: true });
     rec.onstart = () => {
       mark('start');
       onStarted();

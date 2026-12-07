@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  availabilityWithin,
   createIfAvailable,
   errorInfo,
   getLanguageModel,
   prepareModel,
+  raceSignal,
+  runInSession,
   skipReason,
   streamPrompt,
   textLanguageOptions,
@@ -80,6 +83,73 @@ describe('textLanguageOptions / skipReason / withTimeout', () => {
     const u = withTimeout(ac.signal, 10000);
     ac.abort(new DOMException('stop', 'AbortError'));
     expect((u.reason as Error).name).toBe('AbortError');
+  });
+});
+
+const never = <T>() => new Promise<T>(() => {});
+
+describe('raceSignal / availabilityWithin', () => {
+  it('rejects with the signal reason and runs onAbort even if the work never settles', async () => {
+    let cleaned = 0;
+    const p = raceSignal(never<string>(), AbortSignal.timeout(10), () => {
+      cleaned += 1;
+    });
+    await expect(p).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(cleaned).toBe(1);
+  });
+  it('passes through the value or error when the work settles first', async () => {
+    const s = new AbortController().signal;
+    await expect(raceSignal(Promise.resolve(1), s)).resolves.toBe(1);
+    await expect(raceSignal(Promise.reject(new TypeError('x')), s)).rejects.toThrow('x');
+  });
+  it('rejects immediately on an already aborted signal', async () => {
+    const ac = new AbortController();
+    ac.abort(new DOMException('stop', 'AbortError'));
+    await expect(raceSignal(Promise.resolve(1), ac.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+  it('availabilityWithin gives up on a hanging availability()', async () => {
+    const lm = createMockLM({ availability: () => never<Availability>() });
+    expect(await availabilityWithin(lm, {}, 10)).toBe('error: TimeoutError');
+    expect(await availabilityWithin(createMockLM(), {}, 1000)).toBe('available');
+  });
+});
+
+describe('runInSession', () => {
+  it('settles on timeout and destroys the session when prompt() ignores its signal', async () => {
+    const lm = createMockLM({ respond: () => never<string>(), ignoreSignal: true });
+    const signal = AbortSignal.timeout(20);
+    const started = Date.now();
+    await expect(
+      runInSession(lm, {}, signal, steppingClock(1), (s) => s.prompt('x', { signal })),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(lm.calls.destroy).toBe(1);
+  });
+  it('stops a streaming prompt that ignores its signal', async () => {
+    const lm = createMockLM({ respond: () => never<string>(), ignoreSignal: true });
+    const signal = AbortSignal.timeout(20);
+    await expect(
+      runInSession(lm, {}, signal, steppingClock(1), (s) => streamPrompt(s, 'x', { signal })),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(lm.calls.destroy).toBe(1);
+  });
+  it('returns value and session info, destroying the session once', async () => {
+    const lm = createMockLM({ respond: () => 'hi' });
+    const r = await runInSession(lm, {}, new AbortController().signal, steppingClock(1), (s) =>
+      s.prompt('x'),
+    );
+    expect(r).toMatchObject({ value: 'hi', contextWindow: 4096, contextUsage: 10 });
+    expect(lm.calls.destroy).toBe(1);
+  });
+  it('skips without create() when not available', async () => {
+    const lm = createMockLM({ availability: () => 'downloadable' });
+    const r = await runInSession(lm, {}, new AbortController().signal, steppingClock(1), (s) =>
+      s.prompt('x'),
+    );
+    expect(r).toMatchObject({ availability: 'downloadable' });
+    expect(lm.calls.create).toHaveLength(0);
   });
 });
 

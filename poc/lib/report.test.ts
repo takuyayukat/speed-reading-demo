@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detectApis, majorVersion, parseChromeVersion } from './env';
-import { buildReport, summarizeReport, toJson } from './report';
+import { buildReport, SUMMARY_MAX_CHARS, summarizeReport, toJson } from './report';
 import { groupVoices } from './speech';
 
 describe('buildReport', () => {
@@ -90,14 +90,46 @@ describe('summarizeReport', () => {
   it('replaces bulky values and keeps the rest', () => {
     const s = summarizeReport({
       results: {
-        poc2: { data: { summary: [{ key: 'en/short' }], runs: [{ text: 'long text' }] } },
+        poc2: {
+          data: { summary: [{ key: 'en/short' }], runs: [{ text: 'long text '.repeat(30) }] },
+        },
       },
       environment: { chromeVersion: '148', uaData: { highEntropy: { platformVersion: '15' } } },
       // biome-ignore lint/suspicious/noExplicitAny: deep access into free-form JSON in a test
     }) as Record<string, any>;
     expect(s.results.poc2.data.summary).toEqual([{ key: 'en/short' }]);
-    expect(s.results.poc2.data.runs[0].text).toBe('[omitted: 11 chars]');
+    expect(s.results.poc2.data.runs[0].text).toBe('[omitted: 300 chars]');
     expect(s.environment.uaData.highEntropy.platformVersion).toBe('15');
+  });
+
+  it('omits only long values; short values under bulky keys are kept', () => {
+    const longText = 'x'.repeat(SUMMARY_MAX_CHARS + 1);
+    const s = summarizeReport({
+      modelAvailability: { text: 'available', audio: 'unavailable' },
+      results: {
+        poc1: {
+          error: { name: 'QuotaExceededError', message: 'The response exceeded output limits.' },
+          data: {
+            languages: { supported: ['en', 'ja', 'es'], probes: [{ tag: 'en' }] },
+            responseConstraint: [{ raw: longText, output: 'short output' }],
+            conclusion: longText,
+          },
+        },
+        poc5: { data: { voices: Array.from({ length: 50 }, (_, i) => ({ name: `Voice ${i}` })) } },
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: deep access into free-form JSON in a test
+    }) as Record<string, any>;
+    expect(s.modelAvailability).toEqual({ text: 'available', audio: 'unavailable' });
+    expect(s.results.poc1.error.name).toBe('QuotaExceededError');
+    expect(s.results.poc1.data.languages.supported).toEqual(['en', 'ja', 'es']);
+    expect(s.results.poc1.data.languages.probes).toEqual([{ tag: 'en' }]);
+    expect(s.results.poc1.data.responseConstraint[0].output).toBe('short output');
+    expect(s.results.poc1.data.responseConstraint[0].raw).toBe(
+      `[omitted: ${SUMMARY_MAX_CHARS + 1} chars]`,
+    );
+    // a long string is omitted under any key
+    expect(s.results.poc1.data.conclusion).toMatch(/^\[omitted: \d+ chars\]$/);
+    expect(s.results.poc5.data.voices).toMatch(/^\[omitted: \d+ chars\]$/);
   });
 });
 

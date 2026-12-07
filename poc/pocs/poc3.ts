@@ -1,7 +1,13 @@
 // PoC-3: on-device SpeechRecognition (processLocally / available / install) and confidence.
 import { errorInfo, timed } from '../lib/ai';
 import { recognizeOnce, type SpeechRecognitionCtor } from '../lib/speech';
-import { type PocContext, type PocDefinition, splitList, throwIfAborted } from './types';
+import {
+  type PocContext,
+  type PocDefinition,
+  splitList,
+  throwIfAborted,
+  withReadingCue,
+} from './types';
 
 export const DEFAULT_LOCALES = ['en-US', 'ja-JP', 'es-ES', 'de-DE', 'fr-FR'];
 export const EXTRA_LOCALES = ['zh-CN', 'ko-KR', 'pt-BR', 'it-IT', 'es-MX', 'en-GB'];
@@ -111,10 +117,21 @@ export async function runPoc3(ctx: PocContext): Promise<Record<string, unknown>>
         continue;
       }
       ctx.log(`${locale} / ${mode}: 聞き取り中…`);
-      entry[mode] = await recognizeOnce(
-        ctor,
-        { lang: locale, processLocally: mode === 'local', maxAlternatives: 3, signal: ctx.signal },
-        ctx.now,
+      entry[mode] = await withReadingCue(
+        ctx,
+        { text: phrase, lang: locale, note: mode === 'cloud' ? 'クラウド認識' : '端末内認識' },
+        (hooks) =>
+          recognizeOnce(
+            ctor,
+            {
+              lang: locale,
+              processLocally: mode === 'local',
+              maxAlternatives: 3,
+              signal: ctx.signal,
+              ...hooks,
+            },
+            ctx.now,
+          ),
       );
       ctx.partial({ features, availability, tests });
     }
