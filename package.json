@@ -25,10 +25,10 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@types/dom-chromium-ai": "0.0.18",
-    "@types/node": "24.19.4",
-    "typescript": "5.9.3",
-    "vite": "6.4.6",
-    "vitest": "3.2.7"
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
   },
   "license": "MIT"
 }
