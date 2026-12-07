@@ -23,7 +23,7 @@ npm run build      # dist/
 npm run preview    # serve dist/
 ```
 
-Node.js 24 LTS is used in CI and recommended locally.
+Node.js 26 LTS is used in CI and recommended locally.
 
 ### Build settings / ビルド設定
 

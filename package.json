@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Speed reading trainer powered by Chrome built-in AI (Gemini Nano). Runs entirely in the browser.",
   "engines": {
-    "node": ">=20.12"
+    "node": ">=26"
   },
   "scripts": {
     "dev": "vite",
