@@ -137,6 +137,7 @@ export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>>
     `マイクの許可を求められたら「許可」を押してください。続けて 2 回、次の文を読み上げます（${locale}）:\n${phrase}\n\n1 回目: 「開始」を押してから話してください。`,
     '開始（1 回目）',
   );
+  throwIfAborted(ctx.signal);
   if (!go) return { skipped: 'skipped by user' };
 
   let stream: MediaStream;
@@ -160,12 +161,14 @@ export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>>
           ctx.now,
         ),
     );
+    ctx.partial({ locale, phrase, track: info, separateMic });
     throwIfAborted(ctx.signal);
 
     const go2 = await ctx.waitForUser(
       `2 回目: 同じ文をもう一度読み上げてください（認識に録音と同じマイクのトラックを渡す方式）:\n${phrase}`,
       '開始（2 回目）',
     );
+    throwIfAborted(ctx.signal);
     const sharedTrack =
       go2 && track
         ? await withReadingCue(
@@ -185,6 +188,7 @@ export async function runPoc6(ctx: PocContext): Promise<Record<string, unknown>>
           )
         : 'skipped';
     ctx.partial({ locale, phrase, track: info, separateMic, sharedTrack });
+    throwIfAborted(ctx.signal);
 
     return {
       locale,

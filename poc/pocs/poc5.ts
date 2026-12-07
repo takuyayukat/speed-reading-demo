@@ -28,6 +28,7 @@ export async function runPoc5(ctx: PocContext): Promise<Record<string, unknown>>
     `各言語（${targets.join(', ')}）で短い文を読み上げます。音が出ます（声がない言語は読み上げずに記録します）。`,
     '読み上げを試す',
   );
+  throwIfAborted(ctx.signal);
   if (go) {
     for (const c of coverage) {
       throwIfAborted(ctx.signal);
@@ -40,7 +41,9 @@ export async function runPoc5(ctx: PocContext): Promise<Record<string, unknown>>
       speakTests.push(
         await speakOnce(synth, phraseFor(locale), locale, { now: ctx.now, signal: ctx.signal }),
       );
+      ctx.partial({ voiceCount: voices.length, coverage, groups, voices, speakTests });
     }
+    throwIfAborted(ctx.signal);
   }
   return {
     voiceCount: voices.length,

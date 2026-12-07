@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detectApis, majorVersion, parseChromeVersion } from './env';
-import { buildReport, SUMMARY_MAX_CHARS, summarizeReport, toJson } from './report';
+import { buildReport, SUMMARY_MAX_CHARS, summarizeReport, toJson, toPocResult } from './report';
 import { groupVoices } from './speech';
 
 describe('buildReport', () => {
@@ -130,6 +130,68 @@ describe('summarizeReport', () => {
     // a long string is omitted under any key
     expect(s.results.poc1.data.conclusion).toMatch(/^\[omitted: \d+ chars\]$/);
     expect(s.results.poc5.data.voices).toMatch(/^\[omitted: \d+ chars\]$/);
+  });
+
+  it('keeps exactly SUMMARY_MAX_CHARS, omits one more; long non-bulky objects are walked', () => {
+    const atLimit = 'a'.repeat(SUMMARY_MAX_CHARS);
+    const big = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, 'v'.repeat(10)]));
+    const s = summarizeReport({
+      atLimit,
+      over: `${atLimit}b`,
+      environment: big,
+      // biome-ignore lint/suspicious/noExplicitAny: deep access into free-form JSON in a test
+    }) as Record<string, any>;
+    expect(s.atLimit).toBe(atLimit);
+    expect(s.over).toBe(`[omitted: ${SUMMARY_MAX_CHARS + 1} chars]`);
+    // not under a bulky key: kept field by field even though its JSON is long
+    expect(s.environment).toEqual(big);
+  });
+});
+
+describe('toPocResult', () => {
+  const startedAt = new Date('2026-12-08T00:00:00Z');
+  const base = { startedAt, durationMs: 7 };
+  it('ok / skipped from returned data', () => {
+    expect(toPocResult({ ...base, outcome: { data: { a: 1 } }, aborted: false })).toEqual({
+      status: 'ok',
+      startedAt: '2026-12-08T00:00:00.000Z',
+      durationMs: 7,
+      data: { a: 1 },
+    });
+    expect(
+      toPocResult({ ...base, outcome: { data: { skipped: 'by user' } }, aborted: false }).status,
+    ).toBe('skipped');
+  });
+  it('aborted when the signal fired even though run() returned, keeping the data', () => {
+    const r = toPocResult({ ...base, outcome: { data: { skipped: 'by user' } }, aborted: true });
+    expect(r.status).toBe('aborted');
+    expect(r.data).toEqual({ skipped: 'by user' });
+    expect(r.error?.name).toBe('AbortError');
+  });
+  it('error / aborted from a thrown error, keeping the partial data', () => {
+    const quota = new DOMException('too long', 'QuotaExceededError');
+    const e = toPocResult({
+      ...base,
+      outcome: { error: quota },
+      aborted: false,
+      partial: { p: 1 },
+    });
+    expect(e).toMatchObject({
+      status: 'error',
+      data: { p: 1 },
+      error: { name: 'QuotaExceededError' },
+    });
+    const a = toPocResult({
+      ...base,
+      outcome: { error: new DOMException('x', 'AbortError') },
+      aborted: false,
+    });
+    expect(a.status).toBe('aborted');
+    expect(a.data).toBeUndefined();
+    // an unrelated error raised while the user was aborting is still an abort
+    expect(toPocResult({ ...base, outcome: { error: quota }, aborted: true }).status).toBe(
+      'aborted',
+    );
   });
 });
 

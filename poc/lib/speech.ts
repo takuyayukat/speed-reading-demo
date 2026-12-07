@@ -68,6 +68,8 @@ export interface RecognizeOptions {
   stopSignal?: AbortSignal;
   /** Called once when the recognizer starts listening (the listening timeout starts here). */
   onListening?: (timeoutMs: number) => void;
+  /** After "finished speaking", how long to wait for the final result (default 5 s). */
+  stopGraceMs?: number;
 }
 
 export interface RecognizeOutcome {
@@ -76,10 +78,11 @@ export interface RecognizeOutcome {
   alternatives: RecAlternative[];
   error?: { error: string; message?: string } | ErrorInfo;
   /**
-   * false, 'before-start' (never started: permission prompt / model load) or
-   * 'while-listening' (started but no final result: e.g. the user did not speak).
+   * false, 'before-start' (never started: permission prompt / model load),
+   * 'while-listening' (started but no final result: e.g. the user did not speak) or
+   * 'after-stop' (the user pressed "finished" but no result arrived within stopGraceMs).
    */
-  timedOut: false | 'before-start' | 'while-listening';
+  timedOut: false | 'before-start' | 'while-listening' | 'after-stop';
   events: { type: string; ms: number }[];
   durationMs: number;
 }
@@ -123,7 +126,7 @@ export function recognizeOnce(
       outcome.durationMs = round(now() - start);
       resolve(outcome);
     };
-    const arm = (ms: number, kind: 'before-start' | 'while-listening'): void => {
+    const arm = (ms: number, kind: Exclude<RecognizeOutcome['timedOut'], false>): void => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         outcome.timedOut = kind;
@@ -131,11 +134,28 @@ export function recognizeOnce(
         finish();
       }, ms);
     };
+    let stopRequested = false;
+    /** stop() (keep the result) and wait a bounded time for the final result. */
+    const stopListening = (): void => {
+      if (finished) return;
+      arm(opts.stopGraceMs ?? 5000, 'after-stop');
+      try {
+        rec.stop();
+      } catch (e) {
+        outcome.error = errorInfo(e);
+        finish();
+      }
+    };
     // The listening timer only starts once the recognizer is running, so a slow permission
     // prompt or model load is reported separately from "the user did not speak".
     const onStarted = (): void => {
-      if (started) return;
+      if (started || finished) return;
       started = true;
+      // "finished" was pressed before the recognizer started: stop as soon as it can
+      if (stopRequested) {
+        stopListening();
+        return;
+      }
       const listenMs = opts.timeoutMs ?? 15000;
       arm(listenMs, 'while-listening');
       opts.onListening?.(listenMs);
@@ -146,12 +166,22 @@ export function recognizeOnce(
       finish();
     };
     const onStop = (): void => {
+      if (stopRequested || finished) return;
+      stopRequested = true;
       mark('user-stop');
-      rec.stop();
+      // before start, stop() may be ignored; it is sent once the recognizer has started
+      if (started) stopListening();
     };
+    if (opts.signal?.aborted) {
+      // already aborted (e.g. "中断" right after "開始"): do not start the mic at all
+      outcome.error = { error: 'aborted', message: 'aborted by user' };
+      finish();
+      return;
+    }
     arm(opts.startTimeoutMs ?? 60000, 'before-start');
     opts.signal?.addEventListener('abort', onAbort);
-    opts.stopSignal?.addEventListener('abort', onStop, { once: true });
+    opts.stopSignal?.addEventListener('abort', onStop);
+    if (opts.stopSignal?.aborted) onStop();
     rec.onstart = () => {
       mark('start');
       onStarted();

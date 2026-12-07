@@ -123,6 +123,24 @@ export function raceSignal<T>(
   });
 }
 
+/** availability() normally answers at once; this bounds a call that never returns. */
+export const AVAILABILITY_CHECK_MS = 10_000;
+
+/**
+ * The same LanguageModel whose availability() rejects after `ms` (TimeoutError) or as soon as
+ * `signal` aborts, so a hanging availability() cannot block a PoC or its "中断" button.
+ */
+export function boundedAvailability(
+  lm: LMStatic,
+  signal: AbortSignal,
+  ms: number = AVAILABILITY_CHECK_MS,
+): LMStatic {
+  return {
+    availability: (options) => raceSignal(lm.availability(options), withTimeout(signal, ms)),
+    create: (options) => lm.create(options),
+  };
+}
+
 /** Runs availability() but gives up after `ms` (returns "error: TimeoutError"); never throws. */
 export async function availabilityWithin(
   lm: LMStatic,
@@ -160,13 +178,27 @@ export async function streamPrompt(
   let text = '';
   let chunks = 0;
   const reader = session.promptStreaming(input, options).getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (firstChunkMs === null) firstChunkMs = round(now() - start);
-    chunks += 1;
-    text += value;
-    onChunk?.(text);
+  const signal = options.signal;
+  // also cancel the stream itself on abort (in addition to session.destroy()), so the read
+  // loop and onChunk stop even if the stream does not error by itself
+  const cancel = (): void => {
+    reader.cancel(signal?.reason).catch(() => undefined);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (firstChunkMs === null) firstChunkMs = round(now() - start);
+      chunks += 1;
+      text += value;
+      onChunk?.(text);
+    }
+    // a cancelled stream ends with done: report the abort instead of a truncated text
+    signal?.throwIfAborted();
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
   return { text, firstChunkMs, totalMs: round(now() - start), chunks };
 }
@@ -181,9 +213,12 @@ export async function createIfAvailable(
 ): Promise<
   { session: LMSession; availability: Availability } | { session: null; availability: Availability }
 > {
-  const { initialPrompts: _ip, monitor: _m, signal: _s, ...core } = options;
+  const { initialPrompts: _ip, monitor: _m, signal, ...core } = options;
+  signal?.throwIfAborted();
   const availability = await lm.availability(core);
   if (availability !== 'available') return { session: null, availability };
+  // aborted / timed out while availability() was pending: do not start loading a session
+  signal?.throwIfAborted();
   return { session: await lm.create(options), availability };
 }
 

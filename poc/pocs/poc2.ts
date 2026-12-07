@@ -1,6 +1,7 @@
 // PoC-2: generation time and quality of passage -> questions -> verification
 // (design-speed-reading.md §3.2), frame drops during inference, 5 example sentences.
 import {
+  boundedAvailability,
   type Clock,
   errorInfo,
   type LMStatic,
@@ -34,7 +35,13 @@ import {
   summarize,
 } from '../lib/stats';
 import { countUnits, hasDuplicateChoices, matchEvidence, usesSpaces } from '../lib/text';
-import { type PocContext, type PocDefinition, splitList, throwIfAborted } from './types';
+import {
+  type PocContext,
+  type PocDefinition,
+  splitList,
+  throwIfAborted,
+  timeoutFromOption,
+} from './types';
 
 export type LengthKey = 'short' | 'medium' | 'long';
 export type Stage = 'passage' | 'questions' | 'solve';
@@ -437,15 +444,14 @@ export async function runPoc2(ctx: PocContext): Promise<Record<string, unknown>>
     ['short', 'medium', 'long'].includes(l),
   );
   const reps = Math.max(1, Math.min(20, Number.parseInt(ctx.options.reps ?? '3', 10) || 3));
-  const timeoutSec = Math.max(
-    10,
-    Number.parseInt(ctx.options.timeoutSec ?? '', 10) || DEFAULT_TIMEOUT_SEC,
-  );
-  const timeoutMs = timeoutSec * 1000;
+  const timeoutMs = timeoutFromOption(ctx.options.timeoutSec, DEFAULT_TIMEOUT_SEC * 1000);
+  const timeoutSec = timeoutMs / 1000;
   const idleMs = Number.parseInt(ctx.options.idleMs ?? '2000', 10);
   const frames = ctx.frames ?? defaultFrameTools();
 
-  const pre = await lm.availability(textLanguageOptions(['en'], ['en']));
+  const pre = await boundedAvailability(lm, ctx.signal).availability(
+    textLanguageOptions(['en'], ['en']),
+  );
   if (pre !== 'available') return { skipped: skipReason(pre), availability: pre };
 
   // Track visibility: rAF pauses in hidden tabs, so intervals spanning a hidden period are dropped.

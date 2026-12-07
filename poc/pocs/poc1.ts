@@ -2,6 +2,7 @@
 // English system prompt + non-English I/O, responseConstraint effectiveness (design.md §14).
 import {
   AUDIO_INPUT_OPTIONS,
+  boundedAvailability,
   DEFAULT_PROMPT_TIMEOUT_MS,
   errorInfo,
   type LMSession,
@@ -18,7 +19,13 @@ import {
   supportedFrom,
 } from '../lib/languages';
 import { parseJson, questionsSchema, validateQuestions } from '../lib/schema';
-import { type PocContext, type PocDefinition, splitList, throwIfAborted } from './types';
+import {
+  type PocContext,
+  type PocDefinition,
+  splitList,
+  throwIfAborted,
+  timeoutFromOption,
+} from './types';
 
 /** Tags expected to be unsupported, to see whether availability() returns 'unavailable' or throws. */
 export const UNSUPPORTED_PROBES = ['sw', 'xx', 'tlh', 'not a tag'];
@@ -45,7 +52,13 @@ export async function generationTrial<T extends Record<string, unknown>>(
   const r = await timed(async () => {
     const res = await runInSession(lm, options, signal, ctx.now, (s) => fn(s, signal));
     if ('skipped' in res) return res;
-    return { ...res.value, contextWindow: res.contextWindow, contextUsage: res.contextUsage };
+    return {
+      // separates a slow create() (model load) from a slow prompt()
+      createMs: res.createMs,
+      ...res.value,
+      contextWindow: res.contextWindow,
+      contextUsage: res.contextUsage,
+    };
   }, ctx.now);
   let outcome: TrialOutcome;
   if (r.ok) outcome = 'skipped' in r.value ? 'skipped' : 'ok';
@@ -137,18 +150,12 @@ async function audioPrompt(ctx: PocContext, timeoutMs: number): Promise<Record<s
   }));
 }
 
-/** Per-call timeout from the option (seconds, at least 10; default 180). */
-export function timeoutFromOption(value: string | undefined): number {
-  const sec = Number.parseInt(value ?? '', 10) || DEFAULT_PROMPT_TIMEOUT_MS / 1000;
-  return Math.max(10, sec) * 1000;
-}
-
 async function safeAvailability(
-  ctx: PocContext,
+  lm: LMStatic,
   options?: LanguageModelCreateCoreOptions,
 ): Promise<{ result?: Availability; error?: ReturnType<typeof errorInfo> }> {
   try {
-    return { result: await ctx.lm?.availability(options) };
+    return { result: await lm.availability(options) };
   } catch (e) {
     return { error: errorInfo(e) };
   }
@@ -160,60 +167,80 @@ export async function runPoc1(ctx: PocContext): Promise<Record<string, unknown>>
   if (!ctx.lm) {
     return { apiPresent, conclusion: 'LanguageModel is not exposed on this page' };
   }
+  // availability() calls give up after AVAILABILITY_CHECK_MS and stop on "中断"
+  const lm = boundedAvailability(ctx.lm, ctx.signal);
+  const timeoutMs = timeoutFromOption(ctx.options.timeoutSec);
+  // collected stage by stage; ctx.partial() keeps it if a later stage is aborted or fails
+  const data: Record<string, unknown> = { apiPresent, timeoutSec: timeoutMs / 1000 };
+  const stageDone = (): void => {
+    ctx.partial({ ...data });
+    throwIfAborted(ctx.signal);
+  };
 
   ctx.log('availability() を確認中…');
-  const availability = {
-    noOptions: await safeAvailability(ctx),
-    textEn: await safeAvailability(ctx, textLanguageOptions(['en'], ['en'])),
+  data.availability = {
+    noOptions: await safeAvailability(lm),
+    textEn: await safeAvailability(lm, textLanguageOptions(['en'], ['en'])),
     // same options as the audio create() below
-    audioInput: await safeAvailability(ctx, AUDIO_INPUT_OPTIONS),
+    audioInput: await safeAvailability(lm, AUDIO_INPUT_OPTIONS),
     audioInputOptions: AUDIO_INPUT_OPTIONS,
     // audio only (no text input), for comparison
-    audioOnlyInput: await safeAvailability(ctx, {
+    audioOnlyInput: await safeAvailability(lm, {
       expectedInputs: [{ type: 'audio' }],
       expectedOutputs: [{ type: 'text', languages: ['en'] }],
     }),
-    imageInput: await safeAvailability(ctx, {
+    imageInput: await safeAvailability(lm, {
       expectedInputs: [{ type: 'image' }],
       expectedOutputs: [{ type: 'text', languages: ['en'] }],
     }),
   };
-  throwIfAborted(ctx.signal);
+  stageDone();
 
   ctx.log('候補言語の availability() を並列で確認中…');
   // design.md §3.3: 20 base languages + browser languages + speechSynthesis voice languages
   const voiceLangs = ctx.voiceLanguages ? await ctx.voiceLanguages() : [];
-  const baseProbe = await probeLanguages(ctx.lm, CANDIDATE_LANGUAGES, ctx.now);
+  const baseProbe = await probeLanguages(lm, CANDIDATE_LANGUAGES, ctx.now);
   const candidates = buildCandidates(
     CANDIDATE_LANGUAGES,
     globalThis.navigator?.languages ?? [],
     voiceLangs,
     splitList(ctx.options.extraLangs),
   );
-  const languageProbe = await probeLanguages(ctx.lm, candidates, ctx.now);
+  const languageProbe = await probeLanguages(lm, candidates, ctx.now);
   const unsupportedProbe = await Promise.all(
     UNSUPPORTED_PROBES.map(async (tag) => ({
       tag,
-      ...(await safeAvailability(ctx, textLanguageOptions(['en', tag], [tag]))),
+      ...(await safeAvailability(lm, textLanguageOptions(['en', tag], [tag]))),
     })),
   );
-  throwIfAborted(ctx.signal);
+  data.languages = {
+    base20: { count: CANDIDATE_LANGUAGES.length, totalMs: baseProbe.totalMs },
+    voiceLanguages: voiceLangs,
+    candidates,
+    candidateCount: candidates.length,
+    totalMs: languageProbe.totalMs,
+    supported: supportedFrom(languageProbe.probes),
+    probes: languageProbe.probes,
+    unsupportedProbe,
+  };
+  stageDone();
 
-  const timeoutMs = timeoutFromOption(ctx.options.timeoutSec);
   ctx.log('英語のシステムプロンプト + 独・日の入出力で create() を試行中…');
-  const englishSystemPromptCombo = await comboCreate(ctx, timeoutMs);
-  throwIfAborted(ctx.signal);
+  data.englishSystemPromptCombo = await comboCreate(ctx, timeoutMs);
+  stageDone();
 
   ctx.log('responseConstraint（minItems / enum）の効きを確認中…');
-  const responseConstraint = [
+  const responseConstraint: Record<string, unknown>[] = [];
+  data.responseConstraint = responseConstraint;
+  responseConstraint.push(
     await constraintTrial(
       ctx,
       'consistent instruction',
       'Create 3 multiple-choice questions about the passage. Each has 4 choices; answerIndex is the correct choice (0-3); evidence is an exact quote.',
       timeoutMs,
     ),
-  ];
-  throwIfAborted(ctx.signal);
+  );
+  stageDone();
   responseConstraint.push(
     await constraintTrial(
       ctx,
@@ -222,31 +249,14 @@ export async function runPoc1(ctx: PocContext): Promise<Record<string, unknown>>
       timeoutMs,
     ),
   );
-  throwIfAborted(ctx.signal);
+  stageDone();
 
   ctx.log('音声入力（1 秒の合成音）を試行中…');
-  const audioInputPrompt = await audioPrompt(ctx, timeoutMs);
-  throwIfAborted(ctx.signal);
+  data.audioInputPrompt = await audioPrompt(ctx, timeoutMs);
+  stageDone();
 
-  return {
-    apiPresent,
-    timeoutSec: timeoutMs / 1000,
-    availability,
-    languages: {
-      base20: { count: CANDIDATE_LANGUAGES.length, totalMs: baseProbe.totalMs },
-      voiceLanguages: voiceLangs,
-      candidates,
-      candidateCount: candidates.length,
-      totalMs: languageProbe.totalMs,
-      supported: supportedFrom(languageProbe.probes),
-      probes: languageProbe.probes,
-      unsupportedProbe,
-    },
-    englishSystemPromptCombo,
-    responseConstraint,
-    audioInputPrompt,
-    agentRealChrome: 'not tested by this page (needs a separate Playwright run)',
-  };
+  data.agentRealChrome = 'not tested by this page (needs a separate Playwright run)';
+  return data;
 }
 
 export const poc1: PocDefinition = {

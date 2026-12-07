@@ -1,4 +1,4 @@
-import type { ErrorInfo } from './ai';
+import { type ErrorInfo, errorInfo } from './ai';
 
 export const POC_IDS = ['poc1', 'poc2', 'poc3', 'poc4', 'poc5', 'poc6', 'poc7'] as const;
 export type PocId = (typeof POC_IDS)[number];
@@ -11,6 +11,37 @@ export interface PocResult {
   data?: unknown;
   error?: ErrorInfo;
 }
+
+/**
+ * Classifies how a PoC run ended. A run counts as 'aborted' when the user's abort signal fired,
+ * even if run() returned normally (e.g. "中断" while waiting for the user, or during a
+ * recognition that resolves instead of throwing). Data collected so far is always kept.
+ */
+export function toPocResult(args: {
+  outcome: { data: Record<string, unknown> } | { error: unknown };
+  aborted: boolean;
+  partial?: Record<string, unknown>;
+  startedAt: Date;
+  durationMs: number;
+}): PocResult {
+  const base = { startedAt: args.startedAt.toISOString(), durationMs: args.durationMs };
+  if ('data' in args.outcome) {
+    const data = args.outcome.data;
+    if (args.aborted) {
+      return { status: 'aborted', ...base, data, error: ABORTED_BY_USER };
+    }
+    return { status: typeof data.skipped === 'string' ? 'skipped' : 'ok', ...base, data };
+  }
+  const error = errorInfo(args.outcome.error);
+  return {
+    status: args.aborted || error.name === 'AbortError' ? 'aborted' : 'error',
+    ...base,
+    ...(args.partial ? { data: args.partial } : {}),
+    error,
+  };
+}
+
+const ABORTED_BY_USER: ErrorInfo = { name: 'AbortError', message: 'aborted by user' };
 
 export interface Report {
   schema: 'chrome-ai-poc-report';
@@ -99,7 +130,10 @@ export const BULKY_KEYS = new Set([
   'output',
 ]);
 
-/** Values whose JSON is longer than this may be omitted from the summary. */
+/**
+ * Strings longer than this (in characters), and lists / objects under BULKY_KEYS whose JSON is
+ * longer than this, are omitted from the summary. Exactly this length is kept.
+ */
 export const SUMMARY_MAX_CHARS = 200;
 
 /**

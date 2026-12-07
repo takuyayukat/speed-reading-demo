@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   availabilityWithin,
+  boundedAvailability,
   createIfAvailable,
   errorInfo,
   getLanguageModel,
@@ -51,6 +52,34 @@ describe('streamPrompt', () => {
     expect(r.chunks).toBe(2);
     expect(r.firstChunkMs).toBe(10);
     expect(seen).toEqual(['hello ', 'hello world']);
+  });
+
+  it('cancels the stream on abort so the read loop and onChunk stop', async () => {
+    let cancelled: unknown = null;
+    const pending: ReadableStreamDefaultController<string>[] = [];
+    const session = {
+      prompt: async () => '',
+      destroy() {},
+      promptStreaming: () =>
+        new ReadableStream<string>({
+          start(c) {
+            c.enqueue('a');
+            pending.push(c);
+          },
+          cancel(reason) {
+            cancelled = reason;
+          },
+        }),
+    };
+    const ac = new AbortController();
+    const seen: string[] = [];
+    const p = streamPrompt(session, 'x', { signal: ac.signal }, steppingClock(1), (t) => {
+      seen.push(t);
+      ac.abort(new DOMException('stop', 'AbortError'));
+    });
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancelled).toMatchObject({ name: 'AbortError' });
+    expect(seen).toEqual(['a']);
   });
 
   it('appends a delta that happens to start with the text so far', async () => {
@@ -109,6 +138,21 @@ describe('raceSignal / availabilityWithin', () => {
       name: 'AbortError',
     });
   });
+  it('boundedAvailability rejects on timeout or abort and passes create() through', async () => {
+    const hanging = createMockLM({ availability: () => never<Availability>() });
+    await expect(
+      boundedAvailability(hanging, new AbortController().signal, 10).availability({}),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    const ac = new AbortController();
+    const p = boundedAvailability(hanging, ac.signal, 10_000).availability({});
+    ac.abort(new DOMException('stop', 'AbortError'));
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    const ok = createMockLM();
+    const b = boundedAvailability(ok, new AbortController().signal);
+    expect(await b.availability({})).toBe('available');
+    await b.create({});
+    expect(ok.calls.create).toHaveLength(1);
+  });
   it('availabilityWithin gives up on a hanging availability()', async () => {
     const lm = createMockLM({ availability: () => never<Availability>() });
     expect(await availabilityWithin(lm, {}, 10)).toBe('error: TimeoutError');
@@ -143,6 +187,53 @@ describe('runInSession', () => {
     expect(r).toMatchObject({ value: 'hi', contextWindow: 4096, contextUsage: 10 });
     expect(lm.calls.destroy).toBe(1);
   });
+  it('destroys a session whose create() finishes after the timeout', async () => {
+    let finishCreate: () => void = () => {};
+    const base = createMockLM();
+    const lm: typeof base = {
+      ...base,
+      create: (o) =>
+        new Promise((resolve) => {
+          finishCreate = () => resolve(base.create(o));
+        }),
+    };
+    const signal = AbortSignal.timeout(10);
+    await expect(
+      runInSession(lm, {}, signal, steppingClock(1), (s) => s.prompt('x')),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(base.calls.destroy).toBe(0);
+    finishCreate(); // the slow create() completes later
+    await new Promise((r) => setTimeout(r, 0));
+    expect(base.calls.create).toHaveLength(1);
+    expect(base.calls.destroy).toBe(1);
+    expect(base.calls.prompts).toHaveLength(0);
+  });
+
+  it('does not call create() when aborted while availability() was pending (S3)', async () => {
+    const ac = new AbortController();
+    const lm = createMockLM({
+      availability: async (): Promise<Availability> => {
+        ac.abort(new DOMException('stop', 'AbortError'));
+        return 'available';
+      },
+    });
+    await expect(
+      runInSession(lm, {}, ac.signal, steppingClock(1), (s) => s.prompt('x')),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(lm.calls.create).toHaveLength(0);
+  });
+
+  it('does not even check availability with an already aborted signal', async () => {
+    const ac = new AbortController();
+    ac.abort(new DOMException('stop', 'AbortError'));
+    const lm = createMockLM();
+    await expect(createIfAvailable(lm, { signal: ac.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(lm.calls.availability).toBe(0);
+  });
+
   it('skips without create() when not available', async () => {
     const lm = createMockLM({ availability: () => 'downloadable' });
     const r = await runInSession(lm, {}, new AbortController().signal, steppingClock(1), (s) =>

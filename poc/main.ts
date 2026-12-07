@@ -1,6 +1,7 @@
 import './style.css';
 import {
   AUDIO_INPUT_OPTIONS,
+  AVAILABILITY_CHECK_MS,
   availabilityWithin,
   errorInfo,
   getLanguageModel,
@@ -8,7 +9,7 @@ import {
   textLanguageOptions,
 } from './lib/ai';
 import { collectEnvironment } from './lib/env';
-import { type PocResult, summarizeReport, toJson } from './lib/report';
+import { summarizeReport, toJson, toPocResult } from './lib/report';
 import { createReportStore } from './lib/report-store';
 import { getRecognitionCtor, loadVoices } from './lib/speech';
 import { ESTIMATES, orderForRunAll, POCS } from './pocs';
@@ -18,8 +19,6 @@ import { downloadText, h, jsonBox } from './ui';
 const APP_VERSION = __APP_VERSION__;
 const SOURCE_URL = 'https://github.com/takuyayukat/speed-reading-demo';
 const POLICY_URL = 'https://policies.google.com/terms/generative-ai/use-policy';
-/** availability() normally answers instantly; never let a slow one block the report refresh. */
-const AVAILABILITY_CHECK_MS = 10_000;
 
 const state = {
   running: false,
@@ -67,6 +66,8 @@ const readingNote = h('span');
 const readingRemaining = h('span', { class: 'reading-remaining' });
 const readingText = h('p', { class: 'reading-text' });
 const readingStop = h('button', { type: 'button', class: 'primary', text: '終了（話し終えた）' });
+// the page-level abort button can be scrolled under this sticky panel, so offer it here too
+const readingAbort = h('button', { type: 'button', text: '中断（PoC を止める）' });
 const readingPanel = h(
   'section',
   { class: 'reading', hidden: true, 'aria-live': 'polite' },
@@ -79,7 +80,7 @@ const readingPanel = h(
   ),
   h('p', { class: 'muted', text: '次の文を読み上げてください:' }),
   readingText,
-  h('div', { class: 'row' }, readingStop),
+  h('div', { class: 'row' }, readingStop, readingAbort),
 );
 let readingTimer: ReturnType<typeof setInterval> | undefined;
 let readingStopController: AbortController | null = null;
@@ -97,13 +98,15 @@ function showReading(cue: ReadingCueOptions): ReadingCue {
   readingText.lang = cue.lang;
   readingNote.textContent = cue.note ?? '';
   readingRemaining.textContent = 'マイクを準備中…';
-  readingStop.disabled = false;
+  // enabled only once the recognizer is listening (a press before that would be lost)
+  readingStop.disabled = true;
   readingPanel.hidden = false;
   readingPanel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   return {
     stopSignal: controller.signal,
     listening(timeoutMs) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || readingStopController !== controller) return;
+      readingStop.disabled = false;
       const end = performance.now() + timeoutMs;
       const tick = (): void => {
         if (controller.signal.aborted) {
@@ -321,27 +324,20 @@ async function execute(card: Card, controller: AbortController): Promise<void> {
       rsvp.textContent = RSVP_WORDS[wordIndex] ?? '';
     },
   };
-  let result: PocResult;
+  let outcome: { data: Record<string, unknown> } | { error: unknown };
   try {
-    const data = await card.def.run(ctx);
-    const skipped = typeof data.skipped === 'string';
-    result = {
-      status: skipped ? 'skipped' : 'ok',
-      startedAt: startedAt.toISOString(),
-      durationMs: Math.round(performance.now() - t0),
-      data,
-    };
+    outcome = { data: await card.def.run(ctx) };
   } catch (e) {
-    const err = errorInfo(e);
-    result = {
-      status: err.name === 'AbortError' ? 'aborted' : 'error',
-      startedAt: startedAt.toISOString(),
-      durationMs: Math.round(performance.now() - t0),
-      // keep whatever the PoC collected before it stopped
-      ...(partial ? { data: partial } : {}),
-      error: err,
-    };
+    outcome = { error: e };
   }
+  const result = toPocResult({
+    outcome,
+    aborted: controller.signal.aborted,
+    // keep whatever the PoC collected before it stopped
+    partial,
+    startedAt,
+    durationMs: Math.round(performance.now() - t0),
+  });
   // update the combined report right away (B3: it must not wait for anything else)
   store.setResult(card.def.id, result);
   card.status.textContent = result.status;
@@ -382,10 +378,12 @@ runAll.addEventListener('click', async () => {
     refreshReport();
   }
 });
-abortButton.addEventListener('click', () => {
+function abortRun(): void {
   state.controller?.abort();
   closePrompt(false);
-});
+}
+abortButton.addEventListener('click', abortRun);
+readingAbort.addEventListener('click', abortRun);
 
 const downloadButton = h('button', {
   type: 'button',

@@ -1,4 +1,4 @@
-import type { Clock, LMStatic } from '../lib/ai';
+import { type Clock, DEFAULT_PROMPT_TIMEOUT_MS, type LMStatic } from '../lib/ai';
 import type { PocId } from '../lib/report';
 import type { SpeechRecognitionCtor } from '../lib/speech';
 import type { CancelRafFn, RafFn } from '../lib/stats';
@@ -99,6 +99,19 @@ export interface PocDefinition {
 /** Throws if the run was aborted. */
 export function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException('aborted by user', 'AbortError');
+}
+
+/**
+ * Per-call generation timeout from a "seconds" option: at least 10 s; the default (180 s) only
+ * when the value is not a number ('0' or '-5' become 10 s, not the default).
+ */
+export function timeoutFromOption(
+  value: string | undefined,
+  defaultMs: number = DEFAULT_PROMPT_TIMEOUT_MS,
+): number {
+  const n = Number.parseInt(value ?? '', 10);
+  const sec = Number.isNaN(n) ? defaultMs / 1000 : n;
+  return Math.max(10, sec) * 1000;
 }
 
 export function splitList(value: string | undefined): string[] {

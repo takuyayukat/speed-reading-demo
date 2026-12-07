@@ -3,7 +3,7 @@ import { AUDIO_INPUT_OPTIONS, type LMStatic } from '../lib/ai';
 import type { SpeechRecognitionCtor, SpeechRecognitionLike } from '../lib/speech';
 import { createMockLM, promptText, steppingClock } from '../lib/testing/mock-lm';
 import { orderForRunAll, RUN_ALL_ORDER } from './index';
-import { constraintTrial, runPoc1, timeoutFromOption } from './poc1';
+import { constraintTrial, runPoc1 } from './poc1';
 import {
   categoryFor,
   checkQuestions,
@@ -16,9 +16,15 @@ import {
 } from './poc2';
 import { localSkipReason, runPoc3 } from './poc3';
 import { attachPunctuation, segmentJapanese, segmentStats } from './poc4';
-import { recordWhile, trackInfo } from './poc6';
+import { recordWhile, runPoc6, trackInfo } from './poc6';
 import { bestAlternative, JA_SENTENCES, runPoc7, tally } from './poc7';
-import { type PocContext, type ReadingCue, type ReadingCueOptions, withReadingCue } from './types';
+import {
+  type PocContext,
+  type ReadingCue,
+  type ReadingCueOptions,
+  timeoutFromOption,
+  withReadingCue,
+} from './types';
 
 /** PoC results are free-form JSON; tests read them by path. */
 // biome-ignore lint/suspicious/noExplicitAny: deep access into free-form JSON results in tests
@@ -197,6 +203,7 @@ describe('PoC-1', () => {
       1000,
     )) as Json;
     expect(ok.outcome).toBe('ok');
+    expect(typeof ok.value.createMs).toBe('number');
     const skipped = (await constraintTrial(
       ctx(generatorLM({ availability: 'downloadable' })),
       'x',
@@ -206,11 +213,73 @@ describe('PoC-1', () => {
     expect(skipped.outcome).toBe('skipped');
   });
 
-  it('reads the timeout option (seconds, at least 10, default 180)', () => {
+  it('records a model error (e.g. QuotaExceededError) as outcome error', async () => {
+    const lm = createMockLM({
+      respond: () => {
+        throw new DOMException('The response exceeded output limits.', 'QuotaExceededError');
+      },
+    });
+    const r = (await constraintTrial(ctx(lm), 'x', 'Create 2 questions.', 1000)) as Json;
+    expect(r.outcome).toBe('error');
+    expect(r.error.name).toBe('QuotaExceededError');
+    expect(lm.calls.destroy).toBe(1);
+  });
+
+  it('records a user abort during generation as outcome aborted', async () => {
+    const ac = new AbortController();
+    const lm = createMockLM({
+      respond: () => {
+        ac.abort(new DOMException('aborted by user', 'AbortError'));
+        return never();
+      },
+      ignoreSignal: true,
+    });
+    const r = (await constraintTrial(
+      ctx(lm, {}, { signal: ac.signal }),
+      'x',
+      'Create 2 questions.',
+      10_000,
+    )) as Json;
+    expect(r.outcome).toBe('aborted');
+    expect(r.error.name).toBe('AbortError');
+    expect(lm.calls.destroy).toBe(1);
+  });
+
+  it('keeps completed stages via partial() when aborted in a later generation', async () => {
+    const ac = new AbortController();
+    const lm = generatorLM({
+      override: {
+        questions: () => {
+          ac.abort(new DOMException('aborted by user', 'AbortError'));
+          return never();
+        },
+      },
+    });
+    const c = ctx(lm, {}, { signal: ac.signal });
+    await expect(runPoc1(c)).rejects.toMatchObject({ name: 'AbortError' });
+    const last = c.partials.at(-1) as Json;
+    expect(last.availability.textEn.result).toBe('available');
+    expect(last.languages.supported).toContain('en');
+    expect(last.englishSystemPromptCombo.outcome).toBe('ok');
+    expect(last.responseConstraint[0].outcome).toBe('aborted');
+  });
+
+  it('a hanging availability() does not block PoC-1 (bounded) and abort still works', async () => {
+    const ac = new AbortController();
+    const lm = createMockLM({ availability: () => new Promise<Availability>(() => {}) });
+    const run = runPoc1(ctx(lm, {}, { signal: ac.signal }));
+    setTimeout(() => ac.abort(new DOMException('aborted by user', 'AbortError')), 20);
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('reads the timeout option (seconds, at least 10, default 180 only for non-numbers)', () => {
     expect(timeoutFromOption(undefined)).toBe(180_000);
     expect(timeoutFromOption('60')).toBe(60_000);
     expect(timeoutFromOption('1')).toBe(10_000);
+    expect(timeoutFromOption('0')).toBe(10_000);
+    expect(timeoutFromOption('-5')).toBe(10_000);
     expect(timeoutFromOption('abc')).toBe(180_000);
+    expect(timeoutFromOption('', 60_000)).toBe(60_000);
   });
 });
 
@@ -515,29 +584,35 @@ const sayHello = (rec: SpeechRecognitionLike) => {
   rec.onend?.();
 };
 
-/** Fake reading display: records what is shown and whether it is open while recognizing. */
-function fakeReading() {
+/**
+ * Fake reading display (like main.ts: a new stop controller per display). Records what is shown
+ * and whether it is open while recognizing. `pressStopWhenListening` simulates the user pressing
+ * "終了" as soon as the button becomes enabled (when the recognizer starts listening).
+ */
+function fakeReading(opts: { pressStopWhenListening?: boolean } = {}) {
   const shown: ReadingCueOptions[] = [];
   const listening: number[] = [];
   let open = false;
   const openDuringRecognition: boolean[] = [];
-  const stop = new AbortController();
   return {
     shown,
     listening,
     openDuringRecognition,
-    stop,
     /** wraps a recognition script to record whether the display was open at that time */
     script: (inner: (rec: SpeechRecognitionLike) => void) => (rec: SpeechRecognitionLike) => {
       openDuringRecognition.push(open);
       inner(rec);
     },
     showReading: (cue: ReadingCueOptions): ReadingCue => {
+      const stop = new AbortController();
       shown.push(cue);
       open = true;
       return {
         stopSignal: stop.signal,
-        listening: (ms) => listening.push(ms),
+        listening: (ms) => {
+          listening.push(ms);
+          if (opts.pressStopWhenListening) stop.abort();
+        },
         close: () => {
           open = false;
         },
@@ -546,6 +621,24 @@ function fakeReading() {
     isOpen: () => open,
   };
 }
+
+/** Recognizer that only ends when stop() is called (the user must press "終了"). */
+const untilStopped =
+  (stopped: string[]) =>
+  (rec: SpeechRecognitionLike): void => {
+    rec.stop = () => {
+      stopped.push(rec.lang);
+      rec.onresult?.({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: true, length: 1, 0: { transcript: 'x', confidence: 1 } },
+        },
+      });
+      rec.onend?.();
+    };
+    rec.onstart?.();
+  };
 
 describe('reading display (U1)', () => {
   it('PoC-3 keeps the sentence on screen while recognizing, then closes it', async () => {
@@ -568,21 +661,10 @@ describe('reading display (U1)', () => {
     expect(view.isOpen()).toBe(false);
   });
 
-  it('PoC-7 shows each sentence while recognizing and "終了" stops listening', async () => {
-    const view = fakeReading();
-    const stopped: boolean[] = [];
-    const ctor = recCtor(
-      view.script((rec) => {
-        rec.onstart?.();
-        rec.stop = () => {
-          stopped.push(true);
-          rec.onend?.();
-        };
-        // the user presses "終了" right away; stop() must end recognition
-        if (!view.stop.signal.aborted) view.stop.abort();
-        else rec.onend?.();
-      }),
-    );
+  it('PoC-7 shows each sentence while recognizing and "終了" stops every sentence', async () => {
+    const view = fakeReading({ pressStopWhenListening: true });
+    const stopped: string[] = [];
+    const ctor = recCtor(view.script(untilStopped(stopped)));
     const r = (await runPoc7(
       ctx(
         undefined,
@@ -592,9 +674,71 @@ describe('reading display (U1)', () => {
     )) as Json;
     expect(view.shown.map((c) => c.text)).toEqual(JA_SENTENCES.map((s) => s.sentence));
     expect(view.openDuringRecognition.every(Boolean)).toBe(true);
-    expect(stopped).toEqual([true]);
-    expect(r.items).toHaveLength(JA_SENTENCES.length);
+    // a fresh "終了" per sentence: all 6 recognitions are stopped by the user and keep a result
+    expect(stopped).toHaveLength(JA_SENTENCES.length);
+    expect(r.items.map((i: Json) => i.alternatives.length)).toEqual(JA_SENTENCES.map(() => 1));
+    expect(r.items.every((i: Json) => i.timedOut === false)).toBe(true);
     expect(view.isOpen()).toBe(false);
+  });
+
+  it('PoC-6 shows the sentence during both recordings', async () => {
+    class FakeRecorder extends EventTarget {
+      mimeType = 'audio/webm';
+      state: 'inactive' | 'recording' = 'inactive';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        queueMicrotask(() => this.dispatchEvent(new Event('stop')));
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    const track = { label: '', getSettings: () => ({}), stop: () => {} };
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: async () => ({ getAudioTracks: () => [track], getTracks: () => [track] }),
+      },
+    });
+    const view = fakeReading({ pressStopWhenListening: true });
+    const stopped: string[] = [];
+    const ctor = recCtor(view.script(untilStopped(stopped)));
+    const r = (await runPoc6(
+      ctx(
+        undefined,
+        { locale: 'en-US' },
+        { recognition: { ctor, name: 'SpeechRecognition' }, showReading: view.showReading },
+      ),
+    )) as Json;
+    expect(view.shown.map((c) => [c.text, c.lang])).toEqual([
+      ['The quick brown fox jumps over the lazy dog.', 'en-US'],
+      ['The quick brown fox jumps over the lazy dog.', 'en-US'],
+    ]);
+    expect(view.openDuringRecognition).toEqual([true, true]);
+    expect(stopped).toEqual(['en-US', 'en-US']);
+    expect(r.separateMic.recognition.alternatives).toHaveLength(1);
+    expect(r.sharedTrack.recognition.alternatives).toHaveLength(1);
+    expect(view.isOpen()).toBe(false);
+  });
+
+  it('records the PoC as aborted (not skipped) when "中断" closes the instruction', async () => {
+    const ac = new AbortController();
+    const ctor = recCtor(sayHello);
+    const c = ctx(
+      undefined,
+      {},
+      {
+        recognition: { ctor, name: 'SpeechRecognition' },
+        signal: ac.signal,
+        // "中断" aborts the run and closes the prompt with false
+        waitForUser: async () => {
+          ac.abort(new DOMException('aborted by user', 'AbortError'));
+          return false;
+        },
+      },
+    );
+    await expect(runPoc7(c)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('closes the display even when recognition throws', async () => {

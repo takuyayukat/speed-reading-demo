@@ -78,6 +78,7 @@ export async function runPoc3(ctx: PocContext): Promise<Record<string, unknown>>
         `${locale} の端末内音声認識の言語パックをインストールしますか？（ダウンロードが発生します）`,
         'インストールする',
       );
+      throwIfAborted(ctx.signal);
       if (ok) {
         const install = ctor.install;
         entry.install = await timed(
@@ -112,6 +113,7 @@ export async function runPoc3(ctx: PocContext): Promise<Record<string, unknown>>
         `${locale} ${note}\n「開始」を押してから、次の文を読み上げてください:\n${phrase}`,
         '開始（話す）',
       );
+      throwIfAborted(ctx.signal);
       if (!go) {
         entry[mode] = 'skipped by user';
         continue;
@@ -134,6 +136,7 @@ export async function runPoc3(ctx: PocContext): Promise<Record<string, unknown>>
           ),
       );
       ctx.partial({ features, availability, tests });
+      throwIfAborted(ctx.signal);
     }
   }
   return { features, availability, tests };

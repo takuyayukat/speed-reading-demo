@@ -151,6 +151,107 @@ describe('recognizeOnce', () => {
   });
 });
 
+describe('recognizeOnce "finished" button races (S1)', () => {
+  const finalResult = (rec: SpeechRecognitionLike) =>
+    rec.onresult?.({
+      resultIndex: 0,
+      results: {
+        length: 1,
+        0: { isFinal: true, length: 1, 0: { transcript: 'ok', confidence: 1 } },
+      },
+    });
+
+  it('a press just before the listening limit still waits for the result (grace timer)', async () => {
+    const stop = new AbortController();
+    const ctor = mockCtor((rec) => {
+      rec.onstart?.();
+      // the result arrives 40 ms after stop(), i.e. after the 30 ms listening limit
+      rec.stop = () => {
+        setTimeout(() => {
+          finalResult(rec);
+          rec.onend?.();
+        }, 40);
+      };
+      setTimeout(() => stop.abort(), 20);
+    });
+    const r = await recognizeOnce(ctor, {
+      lang: 'en-US',
+      timeoutMs: 30,
+      stopGraceMs: 1000,
+      stopSignal: stop.signal,
+    });
+    expect(r.timedOut).toBe(false);
+    expect(r.alternatives).toEqual([{ transcript: 'ok', confidence: 1 }]);
+  });
+
+  it('gives up after the grace time when no result arrives after stop()', async () => {
+    const stop = new AbortController();
+    const ctor = mockCtor((rec) => {
+      rec.onstart?.();
+      stop.abort();
+    });
+    const r = await recognizeOnce(ctor, {
+      lang: 'en-US',
+      timeoutMs: 10_000,
+      stopGraceMs: 10,
+      stopSignal: stop.signal,
+    });
+    expect(r.timedOut).toBe('after-stop');
+  });
+
+  it('a press before the recognizer started is applied once it starts', async () => {
+    const stop = new AbortController();
+    let stopCalls = 0;
+    const listening: number[] = [];
+    const ctor = mockCtor((rec) => {
+      rec.stop = () => {
+        stopCalls += 1;
+        finalResult(rec);
+        rec.onend?.();
+      };
+      stop.abort(); // pressed while "マイクを準備中…"
+      setTimeout(() => rec.onstart?.(), 5);
+    });
+    const r = await recognizeOnce(ctor, {
+      lang: 'en-US',
+      timeoutMs: 10_000,
+      stopSignal: stop.signal,
+      onListening: (ms) => listening.push(ms),
+    });
+    expect(stopCalls).toBe(1);
+    expect(r.alternatives).toHaveLength(1);
+    expect(r.durationMs).toBeLessThan(5000);
+    // no countdown for a recognizer that is already being stopped
+    expect(listening).toEqual([]);
+  });
+
+  it('records a throwing stop() instead of hanging', async () => {
+    const stop = new AbortController();
+    const ctor = mockCtor((rec) => {
+      rec.onstart?.();
+      rec.stop = () => {
+        throw new DOMException('bad state', 'InvalidStateError');
+      };
+      stop.abort();
+    });
+    const r = await recognizeOnce(ctor, { lang: 'en-US', stopSignal: stop.signal });
+    expect(r.error).toEqual({ name: 'InvalidStateError', message: 'bad state' });
+  });
+
+  it('does not start the mic when the run is already aborted', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    let started = false;
+    const ctor = mockCtor(() => {
+      started = true;
+    });
+    const r = await recognizeOnce(ctor, { lang: 'en-US', signal: ac.signal });
+    await new Promise((res) => setTimeout(res, 0));
+    expect(started).toBe(false);
+    expect(r.error).toEqual({ error: 'aborted', message: 'aborted by user' });
+  });
+});
+
 describe('speakOnce', () => {
   class FakeUtterance {
     lang = '';

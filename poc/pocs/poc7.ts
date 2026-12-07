@@ -69,6 +69,7 @@ export async function runPoc7(ctx: PocContext): Promise<Record<string, unknown>>
       `${i + 1}/${JA_SENTENCES.length}: 「開始」を押してから、次の文を読み上げてください（${processLocally ? '端末内認識' : 'クラウド認識'}）:\n${s.sentence}`,
       '開始（話す）',
     );
+    throwIfAborted(ctx.signal);
     if (!go) {
       items.push({ ...s, skipped: true });
       continue;
@@ -101,6 +102,7 @@ export async function runPoc7(ctx: PocContext): Promise<Record<string, unknown>>
       timedOut: outcome.timedOut,
     });
     ctx.partial({ processLocally, items });
+    throwIfAborted(ctx.signal);
   }
   return {
     processLocally,
