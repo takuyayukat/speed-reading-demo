@@ -1,5 +1,5 @@
-// LanguageModel mock for Vitest (moves to src/shared/testing in P1-a).
-import type { LMSession, LMStatic } from '../ai';
+// LanguageModel mock for Vitest (design.md §5.3 shared/testing).
+import type { LMSession, LMStatic } from '../ai/lm';
 
 export interface MockLMOptions {
   /** availability per call; default 'available' */
@@ -19,6 +19,8 @@ export interface MockLMOptions {
   chunk?: (text: string) => string[];
   /** true: prompt() / promptStreaming() ignore their AbortSignal (a generation that keeps running) */
   ignoreSignal?: boolean;
+  /** `loaded` values (0..1) dispatched as downloadprogress events to create()'s monitor */
+  downloadProgress?: number[];
 }
 
 export interface MockLM extends LMStatic {
@@ -60,6 +62,14 @@ export function createMockLM(opts: MockLMOptions = {}): MockLM {
     },
     async create(createOptions = {}) {
       calls.create.push(createOptions);
+      if (createOptions.monitor) {
+        const target = new EventTarget();
+        createOptions.monitor(target as CreateMonitor);
+        for (const loaded of opts.downloadProgress ?? []) {
+          // Node has no ProgressEvent; an Event with `loaded` is enough for listeners
+          target.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded }));
+        }
+      }
       if (opts.createError) throw opts.createError;
       const session: LMSession = {
         contextWindow: 4096,

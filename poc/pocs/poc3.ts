@@ -1,6 +1,6 @@
 // PoC-3: on-device SpeechRecognition (processLocally / available / install) and confidence.
-import { errorInfo, timed } from '../lib/ai';
-import { recognizeOnce, type SpeechRecognitionCtor } from '../lib/speech';
+import { recognizeOnce, type SpeechRecognitionCtor } from '../../src/shared/speech/recognition';
+import { errorInfo, timed } from '../../src/shared/util';
 import {
   type PocContext,
   type PocDefinition,

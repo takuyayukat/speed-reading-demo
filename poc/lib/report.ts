@@ -1,4 +1,4 @@
-import { type ErrorInfo, errorInfo } from './ai';
+import { type ErrorInfo, errorInfo } from '../../src/shared/util';
 
 export const POC_IDS = ['poc1', 'poc2', 'poc3', 'poc4', 'poc5', 'poc6', 'poc7'] as const;
 export type PocId = (typeof POC_IDS)[number];

@@ -1,6 +1,8 @@
-import { type Clock, DEFAULT_PROMPT_TIMEOUT_MS, type LMStatic } from '../lib/ai';
+import type { LMStatic } from '../../src/shared/ai/lm';
+import type { SpeechRecognitionCtor } from '../../src/shared/speech/recognition';
+import type { Clock } from '../../src/shared/util';
+import { DEFAULT_PROMPT_TIMEOUT_MS } from '../lib/ai';
 import type { PocId } from '../lib/report';
-import type { SpeechRecognitionCtor } from '../lib/speech';
 import type { CancelRafFn, RafFn } from '../lib/stats';
 
 export interface PocContext {

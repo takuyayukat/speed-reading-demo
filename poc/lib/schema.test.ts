@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   answersSchema,
-  parseJson,
   questionsSchema,
   validateAnswers,
   validateExamples,
@@ -26,15 +25,6 @@ describe('schemas', () => {
   });
   it('answersSchema fixes the count', () => {
     expect(JSON.stringify(answersSchema(3))).toContain('"minItems":3');
-  });
-});
-
-describe('parseJson', () => {
-  it('parses valid JSON and reports invalid JSON', () => {
-    expect(parseJson('{"a":1}')).toEqual({ ok: true, value: { a: 1 }, errors: [] });
-    const bad = parseJson('{oops');
-    expect(bad.ok).toBe(false);
-    expect(bad.errors[0]).toMatch(/invalid JSON/);
   });
 });
 

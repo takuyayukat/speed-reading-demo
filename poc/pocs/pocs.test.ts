@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AUDIO_INPUT_OPTIONS, type LMStatic } from '../lib/ai';
-import type { SpeechRecognitionCtor, SpeechRecognitionLike } from '../lib/speech';
-import { createMockLM, promptText, steppingClock } from '../lib/testing/mock-lm';
+import { AUDIO_INPUT_OPTIONS, type LMStatic } from '../../src/shared/ai/lm';
+import type {
+  SpeechRecognitionCtor,
+  SpeechRecognitionLike,
+} from '../../src/shared/speech/recognition';
+import { createMockLM, promptText, steppingClock } from '../../src/shared/testing/mock-lm';
 import { orderForRunAll, RUN_ALL_ORDER } from './index';
 import { constraintTrial, runPoc1 } from './poc1';
 import {

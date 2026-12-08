@@ -1,24 +1,23 @@
 // PoC-1: Prompt API availability on a normal web page, audio input, language probing,
 // English system prompt + non-English I/O, responseConstraint effectiveness (design.md §14).
-import {
-  AUDIO_INPUT_OPTIONS,
-  boundedAvailability,
-  DEFAULT_PROMPT_TIMEOUT_MS,
-  errorInfo,
-  type LMSession,
-  type LMStatic,
-  runInSession,
-  textLanguageOptions,
-  timed,
-  withTimeout,
-} from '../lib/ai';
+import { withTimeout } from '../../src/shared/ai/abort';
+import { parseJson } from '../../src/shared/ai/json';
 import {
   buildCandidates,
   CANDIDATE_LANGUAGES,
   probeLanguages,
   supportedFrom,
-} from '../lib/languages';
-import { parseJson, questionsSchema, validateQuestions } from '../lib/schema';
+} from '../../src/shared/ai/languages';
+import {
+  AUDIO_INPUT_OPTIONS,
+  boundedAvailability,
+  type LMSession,
+  type LMStatic,
+  textLanguageOptions,
+} from '../../src/shared/ai/lm';
+import { errorInfo, timed } from '../../src/shared/util';
+import { DEFAULT_PROMPT_TIMEOUT_MS, runInSession } from '../lib/ai';
+import { questionsSchema, validateQuestions } from '../lib/schema';
 import {
   type PocContext,
   type PocDefinition,

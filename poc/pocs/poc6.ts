@@ -1,6 +1,7 @@
 // PoC-6: SpeechRecognition and MediaRecorder at the same time (design-language-learning.md §6).
-import { errorInfo, round } from '../lib/ai';
-import { audioLevels, type RecognizeOutcome, recognizeOnce } from '../lib/speech';
+import { type RecognizeOutcome, recognizeOnce } from '../../src/shared/speech/recognition';
+import { errorInfo, round } from '../../src/shared/util';
+import { audioLevels } from '../lib/audio';
 import { phraseFor } from './poc3';
 import { type PocContext, type PocDefinition, throwIfAborted, withReadingCue } from './types';
 

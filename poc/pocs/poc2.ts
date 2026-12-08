@@ -1,26 +1,21 @@
 // PoC-2: generation time and quality of passage -> questions -> verification
 // (design-speed-reading.md §3.2), frame drops during inference, 5 example sentences.
-import {
-  boundedAvailability,
-  type Clock,
-  errorInfo,
-  type LMStatic,
-  round,
-  runInSession,
-  skipReason,
-  streamPrompt,
-  textLanguageOptions,
-  withTimeout,
-} from '../lib/ai';
+import { hasDuplicateChoices, matchEvidence } from '../../src/core/verify';
+import { withTimeout } from '../../src/shared/ai/abort';
+import { parseJson, type Validation } from '../../src/shared/ai/json';
+import { boundedAvailability, type LMStatic, textLanguageOptions } from '../../src/shared/ai/lm';
+import { streamPrompt } from '../../src/shared/ai/session';
+import { usesSpaces } from '../../src/shared/text/script';
+import { countUnits } from '../../src/shared/text/segment';
+import { type Clock, errorInfo, round } from '../../src/shared/util';
+import { runInSession, skipReason } from '../lib/ai';
 import {
   answersSchema,
   examplesSchema,
   type Passage,
-  parseJson,
   passageSchema,
   type Question,
   questionsSchema,
-  type Validation,
   validateAnswers,
   validateExamples,
   validatePassage,
@@ -34,7 +29,6 @@ import {
   startFrameRecorder,
   summarize,
 } from '../lib/stats';
-import { countUnits, hasDuplicateChoices, matchEvidence, usesSpaces } from '../lib/text';
 import {
   type PocContext,
   type PocDefinition,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { detectApis, majorVersion, parseChromeVersion } from './env';
+import { detectApis, majorVersion, parseChromeVersion } from '../../src/shared/ai/env-info';
+import { groupVoices } from '../../src/shared/speech/synthesis';
 import { buildReport, SUMMARY_MAX_CHARS, summarizeReport, toJson, toPocResult } from './report';
-import { groupVoices } from './speech';
 
 describe('buildReport', () => {
   it('orders results by PoC id and lists PoCs that did not run', () => {

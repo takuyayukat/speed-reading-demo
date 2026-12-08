@@ -2,9 +2,9 @@
 
 A speed reading trainer that generates passages and comprehension questions with **Chrome built-in AI (Gemini Nano, Prompt API)**. Everything runs in your browser; there is no server.
 
-> Status: pre-development. Only the PoC page (`/poc/`) is available for now.
+> Status: in development. The top page shows the environment check (built-in AI support, model download); the practice screens are not available yet. The PoC page is at `/poc/`.
 
-Chrome 内蔵 AI（Gemini Nano / Prompt API）で文章と理解度問題を作る速読トレーニングのデモです。処理はすべてブラウザ内で行い、サーバーはありません。現在は事前検証（PoC）ページのみ公開しています。
+Chrome 内蔵 AI（Gemini Nano / Prompt API）で文章と理解度問題を作る速読トレーニングのデモです。処理はすべてブラウザ内で行い、サーバーはありません。現在はトップページの環境チェック（対応状況・モデルのダウンロード）と事前検証（PoC）ページのみです。
 
 ## Requirements / 動作環境
 
@@ -19,9 +19,14 @@ npm ci
 npm run dev        # http://localhost:5173/speed-reading-demo/ (PoC: /speed-reading-demo/poc/)
 npm run check      # Biome + tsc --noEmit + forbidden HTML sink check
 npm test           # Vitest
+npm run test:e2e   # Playwright against the production build (built-in AI is mocked)
 npm run build      # dist/
 npm run preview    # serve dist/
 ```
+
+Before the first `npm run test:e2e`, install the browser once: `npx playwright install chromium`.
+
+`src/shared/` is shared with the language learning demo by copying; see [`src/shared/SOURCE.md`](src/shared/SOURCE.md).
 
 Node.js 26 LTS is used in CI and recommended locally.
 
@@ -38,7 +43,7 @@ The production build adds a Content-Security-Policy `<meta>` (including `require
 
 ## Deploy / デプロイ
 
-Pushing to `main` runs `.github/workflows/ci.yml` (check, test, build) and deploys `dist/` to GitHub Pages. Set **Settings → Pages → Source** to **GitHub Actions** once.
+Pushing to `main` runs `.github/workflows/ci.yml` (check, test, e2e, build) and deploys `dist/` to GitHub Pages. Set **Settings → Pages → Source** to **GitHub Actions** once.
 
 ## Notes / 注意
 

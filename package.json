@@ -17,13 +17,15 @@
     "check:html": "node scripts/check-no-html-sinks.mjs src poc build index.html poc/index.html",
     "format": "biome check --write .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "budoux": "0.10.5"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@playwright/test": "1.65.2",
     "@types/dom-chromium-ai": "0.0.18",
     "@types/node": "26.6.11",
     "typescript": "7.0.2",

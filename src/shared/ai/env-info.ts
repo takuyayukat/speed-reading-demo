@@ -1,4 +1,5 @@
-// Environment info included in the combined report (Chrome version, OS, UA-CH).
+// Environment info (Chrome version, OS, UA-CH, hardware hints) for diagnostics and the
+// environment check screen.
 
 interface UADataBrand {
   brand: string;

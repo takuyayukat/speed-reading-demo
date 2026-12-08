@@ -1,6 +1,6 @@
 // PoC-7: Japanese transcription spelling variation (kanji / kana) vs. sentence and reading.
-import { errorInfo } from '../lib/ai';
-import { recognizeOnce } from '../lib/speech';
+import { recognizeOnce } from '../../src/shared/speech/recognition';
+import { errorInfo } from '../../src/shared/util';
 import { compareJa, type JaComparison } from '../lib/text';
 import { type PocContext, type PocDefinition, throwIfAborted, withReadingCue } from './types';
 

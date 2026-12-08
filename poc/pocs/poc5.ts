@@ -1,5 +1,10 @@
 // PoC-5: speechSynthesis voices per language (macOS / Windows).
-import { groupVoices, loadVoices, speakOnce, type VoiceInfo } from '../lib/speech';
+import {
+  groupVoices,
+  loadVoices,
+  speakOnce,
+  type VoiceInfo,
+} from '../../src/shared/speech/synthesis';
 import { phraseFor } from './poc3';
 import { type PocContext, type PocDefinition, splitList, throwIfAborted } from './types';
 

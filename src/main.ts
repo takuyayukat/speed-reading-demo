@@ -1,12 +1,111 @@
-// Placeholder top page until P1. Paths are built from BASE_URL (design.md §12.1).
-const app = document.getElementById('app');
-if (app) {
-  const title = document.createElement('h1');
-  title.textContent = '速読トレーニング（準備中）';
-  const note = document.createElement('p');
-  note.textContent = `Chrome 内蔵 AI（Gemini Nano）を使った速読訓練デモです。現在は事前検証中です。 v${__APP_VERSION__}`;
-  const link = document.createElement('a');
-  link.href = `${import.meta.env.BASE_URL}poc/`;
-  link.textContent = 'PoC ページを開く';
-  app.append(title, note, link);
+// Top page: environment check (design.md §3.1 / §3.2). Paths are built from BASE_URL (§12.1).
+import './shared/styles/base.css';
+import { createEnvController, type EnvState } from './app/env-controller';
+import { APP_MESSAGES, POLICY_URL } from './i18n/messages';
+import { ENV_MESSAGES } from './shared/i18n/env-messages';
+import { createTranslate, resolveUiLang, type UiLang } from './shared/i18n/index';
+import { h, replaceKeepingFocus } from './shared/ui/dom';
+import { renderEnvPanel } from './shared/ui/env-panel';
+import { envView } from './shared/ui/env-view';
+
+const UI_LANG_KEY = 'sr:ui-lang';
+const LANG_CACHE_KEY = 'sr:langs';
+
+/** localStorage may be blocked (privacy settings); the app works without it. */
+function safeStorage(): Storage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
 }
+
+const storage = safeStorage();
+let uiLang: UiLang = (() => {
+  try {
+    return resolveUiLang(storage?.getItem(UI_LANG_KEY));
+  } catch {
+    return 'ja';
+  }
+})();
+let envState: EnvState = { check: null, languages: null, prepare: { phase: 'idle' } };
+
+const controller = createEnvController({
+  g: globalThis,
+  store: storage,
+  cacheKey: LANG_CACHE_KEY,
+  onChange: (s) => {
+    envState = s;
+    render();
+  },
+});
+
+function setUiLang(next: UiLang): void {
+  uiLang = next;
+  try {
+    storage?.setItem(UI_LANG_KEY, next);
+  } catch {
+    // not saved: the choice lasts for this page view only
+  }
+  render();
+}
+
+function render(): void {
+  const app = document.getElementById('app');
+  if (!app) return;
+  const t = createTranslate(APP_MESSAGES[uiLang]);
+  const tEnv = createTranslate(ENV_MESSAGES[uiLang]);
+  document.documentElement.lang = uiLang;
+  document.title = t('app.title');
+
+  const switchLang = h('button', {
+    type: 'button',
+    class: 'lang-switch',
+    'data-focus': 'lang-switch',
+    lang: uiLang === 'ja' ? 'en' : 'ja',
+    'aria-label': t('ui.switchLangLabel'),
+    text: t('ui.switchLang'),
+  });
+  switchLang.addEventListener('click', () => setUiLang(uiLang === 'ja' ? 'en' : 'ja'));
+
+  const view = envView({ ...envState, uiLang }, tEnv);
+  const panel = renderEnvPanel(view, {
+    onPrepare: () => void controller.prepare(),
+    onCancel: () => controller.cancel(),
+  });
+
+  const footer = h(
+    'footer',
+    { class: 'muted' },
+    h('p', { text: t('footer.aiNotice') }),
+    h(
+      'p',
+      {},
+      `${t('footer.policy')} `,
+      h('a', { href: POLICY_URL, rel: 'noopener', target: '_blank', text: t('footer.policyLink') }),
+    ),
+    h(
+      'p',
+      {},
+      t('footer.version', { version: __APP_VERSION__ }),
+      ' · ',
+      h('a', { href: `${import.meta.env.BASE_URL}poc/`, text: t('footer.poc') }),
+    ),
+  );
+
+  replaceKeepingFocus(
+    app,
+    h(
+      'div',
+      { class: 'page' },
+      h('header', { class: 'app-header' }, h('h1', { text: t('app.title') }), switchLang),
+      h('p', { text: t('app.lead') }),
+      panel,
+      h('p', { class: 'muted', text: t('app.wip') }),
+      footer,
+    ),
+  );
+}
+
+render();
+void controller.start();

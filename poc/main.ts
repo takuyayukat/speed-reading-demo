@@ -1,20 +1,22 @@
 import './style.css';
+import { collectEnvironment } from '../src/shared/ai/env-info';
 import {
   AUDIO_INPUT_OPTIONS,
   AVAILABILITY_CHECK_MS,
   availabilityWithin,
-  errorInfo,
   getLanguageModel,
-  prepareModel,
   textLanguageOptions,
-} from './lib/ai';
-import { collectEnvironment } from './lib/env';
+} from '../src/shared/ai/lm';
+import { prepareModel } from '../src/shared/ai/session';
+import { getRecognitionCtor } from '../src/shared/speech/recognition';
+import { loadVoices } from '../src/shared/speech/synthesis';
+import { h } from '../src/shared/ui/dom';
+import { errorInfo } from '../src/shared/util';
 import { summarizeReport, toJson, toPocResult } from './lib/report';
 import { createReportStore } from './lib/report-store';
-import { getRecognitionCtor, loadVoices } from './lib/speech';
 import { ESTIMATES, orderForRunAll, POCS } from './pocs';
 import type { PocContext, PocDefinition, ReadingCue, ReadingCueOptions } from './pocs/types';
-import { downloadText, h, jsonBox } from './ui';
+import { downloadText, jsonBox } from './ui';
 
 const APP_VERSION = __APP_VERSION__;
 const SOURCE_URL = 'https://github.com/takuyayukat/speed-reading-demo';

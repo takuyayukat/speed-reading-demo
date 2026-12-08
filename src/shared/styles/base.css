@@ -1,0 +1,156 @@
+/* Shared look of both demos (design.md §5.3 / §7: dark mode via prefers-color-scheme). */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1d1d1f;
+  --muted: #5f6368;
+  --border: #d5d7db;
+  --surface: #f6f7f9;
+  --accent: #1a73e8;
+  --accent-fg: #ffffff;
+  --ok: #188038;
+  --warn: #b06000;
+  --ng: #c5221f;
+  font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  line-height: 1.6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181a;
+    --fg: #e8eaed;
+    --muted: #9aa0a6;
+    --border: #3c4043;
+    --surface: #202124;
+    --accent: #8ab4f8;
+    --accent-fg: #202124;
+    --ok: #81c995;
+    --warn: #fdd663;
+    --ng: #f28b82;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.page {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+
+button {
+  font: inherit;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+a {
+  color: var(--accent);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+
+.app-header h1 {
+  margin: 0.5rem 0;
+  font-size: 1.6rem;
+}
+
+.env-panel {
+  border: 1px solid var(--border);
+  border-left-width: 6px;
+  border-radius: 8px;
+  padding: 0.75rem 1rem 1rem;
+  background: var(--surface);
+}
+
+.env-panel h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
+}
+
+.env-panel h3 {
+  margin: 1rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+.env-panel.tone-ok {
+  border-left-color: var(--ok);
+}
+
+.env-panel.tone-action {
+  border-left-color: var(--warn);
+}
+
+.env-panel.tone-ng {
+  border-left-color: var(--ng);
+}
+
+.env-headline {
+  font-weight: 600;
+  margin: 0.25rem 0 0.5rem;
+}
+
+.env-rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+.env-rows dt {
+  color: var(--muted);
+}
+
+.env-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.env-actions {
+  margin-top: 0.75rem;
+}
+
+.env-note {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.env-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.progress {
+  width: min(20rem, 100%);
+  height: 0.75rem;
+}

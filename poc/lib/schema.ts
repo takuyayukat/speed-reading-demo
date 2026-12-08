@@ -1,4 +1,5 @@
 // JSON Schemas passed to responseConstraint, plus small validators (design.md §5.2).
+import { isObject, isString, type Validation } from '../../src/shared/ai/json';
 
 export interface Passage {
   title: string;
@@ -93,25 +94,6 @@ export function examplesSchema(count: number): Record<string, unknown> {
     required: ['sentences'],
     additionalProperties: false,
   };
-}
-
-export interface Validation<T> {
-  ok: boolean;
-  value?: T;
-  errors: string[];
-}
-
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
-const isString = (v: unknown): v is string => typeof v === 'string';
-
-/** Parses JSON safely. */
-export function parseJson(text: string): Validation<unknown> {
-  try {
-    return { ok: true, value: JSON.parse(text), errors: [] };
-  } catch (e) {
-    return { ok: false, errors: [`invalid JSON: ${(e as Error).message}`] };
-  }
 }
 
 export function validatePassage(v: unknown): Validation<Passage> {
