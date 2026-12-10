@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 // Explicit .ts extension: required by Vite's native config loader (planned default).
@@ -17,6 +18,15 @@ export default defineConfig(({ mode }) => {
       __APP_VERSION__: JSON.stringify(pkg.version),
     },
     plugins: [htmlHeadPlugin(parseOriginTrialTokens(env.VITE_OT_TOKENS))],
+    resolve: {
+      // keep linkedom (pulled in by budoux's HTML processor, unused here) out of the bundle
+      alias: [
+        {
+          find: /^linkedom$/,
+          replacement: fileURLToPath(new URL('./build/linkedom-browser.ts', import.meta.url)),
+        },
+      ],
+    },
     build: {
       target: 'es2022',
       // The polyfill is unnecessary for Chrome and would add inline script handling.
