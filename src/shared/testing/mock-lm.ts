@@ -17,7 +17,10 @@ export interface MockLMOptions {
   createError?: Error;
   /** chunks for promptStreaming(); default: the text split in two */
   chunk?: (text: string) => string[];
-  /** true: prompt() / promptStreaming() ignore their AbortSignal (a generation that keeps running) */
+  /**
+   * true: create() / prompt() / promptStreaming() ignore their AbortSignal (a call that keeps
+   * running after the abort)
+   */
   ignoreSignal?: boolean;
   /** `loaded` values (0..1) dispatched as downloadprogress events to create()'s monitor */
   downloadProgress?: number[];
@@ -62,12 +65,16 @@ export function createMockLM(opts: MockLMOptions = {}): MockLM {
     },
     async create(createOptions = {}) {
       calls.create.push(createOptions);
+      // like Chrome, create() rejects with the signal's reason once it aborts (unless ignoreSignal)
+      const createSignal = opts.ignoreSignal ? undefined : createOptions.signal;
+      createSignal?.throwIfAborted();
       if (createOptions.monitor) {
         const target = new EventTarget();
         createOptions.monitor(target as CreateMonitor);
         for (const loaded of opts.downloadProgress ?? []) {
           // Node has no ProgressEvent; an Event with `loaded` is enough for listeners
           target.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded }));
+          createSignal?.throwIfAborted();
         }
       }
       if (opts.createError) throw opts.createError;

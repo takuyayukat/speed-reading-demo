@@ -1,6 +1,5 @@
-// Script-aware segmentation (design.md §9 shared/text/segment). Japanese RSVP units are BudouX
-// phrases (design-speed-reading.md §4.2, confirmed by PoC-4 on 2026-12-08).
-import { loadDefaultJapaneseParser } from 'budoux';
+// Script-aware segmentation (design.md §9 shared/text/segment). Phrase parsers (BudouX) are
+// injected by the demo so src/shared/ stays free of npm runtime dependencies.
 import { usesSpaces } from './script';
 
 /** Counts the length unit used for speed: words (space languages) or characters (others). */
@@ -22,33 +21,17 @@ export function splitSentences(text: string, lang: string): string[] {
   return Array.from(seg.segment(text), (s) => s.segment.trim()).filter((s) => s.length > 0);
 }
 
-type PhraseParser = { parse(text: string): string[] };
+/** A phrase splitter such as a BudouX parser (`parse(text)` returns the phrases). */
+export interface PhraseParser {
+  parse(text: string): string[];
+}
 
-/**
- * Only the Japanese model (~9 KB gzip) is bundled. BudouX also has zh / th models (~60 KB gzip
- * together), but the Prompt API supports none of those languages yet (PoC 2026-12-08), so they
- * fall back to Intl.Segmenter. Add the loader here when a zh / th language becomes supported.
- */
-const PARSER_LOADERS: Record<string, () => PhraseParser> = {
-  Jpan: loadDefaultJapaneseParser,
-};
-const parsers = new Map<string, PhraseParser>();
-
-function phraseParser(lang: string): PhraseParser | null {
-  let script: string | undefined;
-  try {
-    script = new Intl.Locale(lang).maximize().script;
-  } catch {
-    return null;
-  }
-  const load = script ? PARSER_LOADERS[script] : undefined;
-  if (!script || !load) return null;
-  let p = parsers.get(script);
-  if (!p) {
-    p = load();
-    parsers.set(script, p);
-  }
-  return p;
+export interface SegmentOptions {
+  /**
+   * Phrase parser for a language, or null to use Intl.Segmenter. src/shared/ has no npm runtime
+   * dependency, so a demo that wants BudouX passes it here (speed reading: src/core/segment.ts).
+   */
+  phraseParser?: (lang: string) => PhraseParser | null;
 }
 
 const PUNCT_ONLY = /^[\p{P}\p{S}]+$/u;
@@ -65,14 +48,24 @@ function segmenterUnits(text: string, lang: string): string[] {
   return out;
 }
 
+const words = (text: string): string[] => text.split(/\s+/u).filter((s) => s.length > 0);
+
 /**
  * Smallest natural reading units: words (split on whitespace, punctuation kept) for
- * space-separated languages, BudouX phrases for ja, Intl.Segmenter words (punctuation attached)
- * for other no-space languages.
+ * space-separated languages; for no-space languages, the phrases of `phraseParser` (e.g. BudouX
+ * for ja) or Intl.Segmenter words (punctuation attached). Whitespace and line breaks always end
+ * a unit and are never part of one.
  */
-export function segmentPhrases(text: string, lang: string): string[] {
-  if (usesSpaces(lang)) return text.split(/\s+/u).filter((s) => s.length > 0);
-  const parser = phraseParser(lang);
-  if (parser) return parser.parse(text).filter((s) => s.trim().length > 0);
+export function segmentPhrases(text: string, lang: string, opts: SegmentOptions = {}): string[] {
+  if (usesSpaces(lang)) return words(text);
+  const parser = opts.phraseParser?.(lang);
+  if (parser) {
+    return words(text).flatMap((piece) =>
+      parser
+        .parse(piece)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0),
+    );
+  }
   return segmenterUnits(text, lang);
 }

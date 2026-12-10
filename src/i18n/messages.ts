@@ -14,6 +14,7 @@ const ja = {
   'footer.policy': 'Google の生成 AI の禁止用途ポリシーに反する使い方をしないでください:',
   'footer.policyLink': '禁止用途ポリシー',
   'footer.poc': 'PoC ページ（開発用）',
+  'footer.source': 'ソースコード',
 } as const;
 
 export type AppMessageKey = keyof typeof ja;
@@ -30,9 +31,25 @@ const en: Record<AppMessageKey, string> = {
   'footer.policy': "Do not use this demo in ways that violate Google's Generative AI policy:",
   'footer.policyLink': 'Prohibited Use Policy',
   'footer.poc': 'PoC page (for development)',
+  'footer.source': 'Source code',
 };
 
 export const APP_MESSAGES: Record<UiLang, Record<AppMessageKey, string>> = { ja, en };
 
 /** Google Generative AI Prohibited Use Policy (design.md §7 footer). */
 export const POLICY_URL = 'https://policies.google.com/terms/generative-ai/use-policy';
+
+/** Source code link of the footer (design.md §7); VITE_SOURCE_URL overrides it (§12.1). */
+export const DEFAULT_SOURCE_URL = 'https://github.com/takuyayukat/speed-reading-demo';
+
+/** The configured source URL if it is an http(s) URL, else the default. */
+export function sourceUrl(configured: string | undefined): string {
+  const value = configured?.trim();
+  if (!value) return DEFAULT_SOURCE_URL;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? value : DEFAULT_SOURCE_URL;
+  } catch {
+    return DEFAULT_SOURCE_URL;
+  }
+}

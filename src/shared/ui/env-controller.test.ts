@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { KeyValueStore } from '../shared/ai/languages';
-import { createMockLM } from '../shared/testing/mock-lm';
+import type { KeyValueStore } from '../ai/languages';
+import { AUDIO_INPUT_OPTIONS } from '../ai/lm';
+import { createMockLM } from '../testing/mock-lm';
 import { createEnvController, type EnvState } from './env-controller';
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 const FIVE = new Set(['en', 'ja', 'es', 'de', 'fr']);
 const outLang = (o?: LanguageModelCreateCoreOptions) =>
@@ -57,6 +60,61 @@ describe('createEnvController.start', () => {
     await ctl.start();
     expect(lm.calls.create).toHaveLength(0);
   });
+
+  it('passes demo-specific check options (e.g. audio input for language learning)', async () => {
+    const lm = createMockLM({
+      availability: (o) =>
+        o?.expectedInputs?.some((i) => i.type === 'audio') ? 'downloadable' : 'available',
+    });
+    const states: EnvState[] = [];
+    const ctl = createEnvController({
+      g: { LanguageModel: lm, navigator: nav },
+      cacheKey: 'll:langs',
+      checkOptions: { audioInput: true },
+      onChange: (s) => states.push(structuredClone(s)),
+    });
+    await ctl.start();
+    expect(states.at(-1)?.check).toMatchObject({ model: 'available', audioInput: 'downloadable' });
+  });
+
+  it('keeps the newest languages when an older detection finishes last', async () => {
+    let phase: 'old' | 'new' = 'old';
+    let calls = 0;
+    const gates: (() => void)[] = [];
+    const lm = createMockLM({
+      availability: (o) => {
+        calls += 1;
+        if (calls === 1) return 'downloadable'; // the first environment check
+        if (phase === 'new') return FIVE.has(outLang(o)) ? 'available' : 'unavailable';
+        // the first detection: answers "available" for everything, but only later
+        return new Promise<Availability>((r) => gates.push(() => r('available')));
+      },
+    });
+    const store = memoryStore();
+    const states: EnvState[] = [];
+    const ctl = createEnvController({
+      g: { LanguageModel: lm, navigator: nav },
+      store,
+      cacheKey: 'sr:langs',
+      onChange: (s) => states.push(structuredClone(s)),
+    });
+    const started = ctl.start();
+    await tick();
+    expect(gates.length).toBeGreaterThan(0);
+    phase = 'new';
+    await ctl.prepare();
+    expect(states.at(-1)?.languages).toEqual(['en', 'ja', 'es', 'de', 'fr']);
+    for (const open of gates) open();
+    await started;
+    expect(states.at(-1)?.languages).toEqual(['en', 'ja', 'es', 'de', 'fr']);
+    expect(JSON.parse(store.getItem('sr:langs') ?? '{}').languages).toEqual([
+      'en',
+      'ja',
+      'es',
+      'de',
+      'fr',
+    ]);
+  });
 });
 
 describe('createEnvController.prepare', () => {
@@ -78,6 +136,33 @@ describe('createEnvController.prepare', () => {
     });
     expect(lm.calls.create).toHaveLength(1);
     expect(typeof lm.calls.create[0]?.monitor).toBe('function');
+  });
+
+  it('emits progress only when the shown percentage changes', async () => {
+    let downloaded = false;
+    const { ctl, states } = setup({
+      availability: () => (downloaded ? 'available' : 'downloadable'),
+      downloadProgress: [0.1, 0.101, 0.1049, 0.11, 0.11, 1, 1],
+    });
+    await ctl.start();
+    const done = ctl.prepare();
+    downloaded = true;
+    await done;
+    const progress = states.map((s) => s.prepare).filter((p) => p.phase === 'running');
+    expect(progress.map((p) => p.progress)).toEqual([0, 0.1, 0.11, 1]);
+  });
+
+  it('prepares with the given options', async () => {
+    const lm = createMockLM({ availability: () => 'downloadable' });
+    const ctl = createEnvController({
+      g: { LanguageModel: lm, navigator: nav },
+      cacheKey: 'll:langs',
+      prepareOptions: AUDIO_INPUT_OPTIONS,
+      onChange: () => {},
+    });
+    await ctl.start();
+    await ctl.prepare();
+    expect(lm.calls.create[0]?.expectedInputs).toEqual(AUDIO_INPUT_OPTIONS.expectedInputs);
   });
 
   it('reports a failure with the error name', async () => {
@@ -126,6 +211,7 @@ describe('createEnvController.prepare', () => {
     await ctl.start();
     const a = ctl.prepare();
     const b = ctl.prepare();
+    await tick(); // let the first one reach create()
     ctl.cancel();
     await Promise.all([a, b]);
     expect(creates).toBe(1);

@@ -18,12 +18,30 @@ describe('splitSentences', () => {
 });
 
 describe('segmentPhrases', () => {
-  it('uses BudouX phrases for Japanese (PoC-4: phrases, not single particles)', () => {
+  // a stand-in phrase parser: splits after "は" / "を" (the real BudouX parser lives in src/core)
+  const fakeParser = { parse: (s: string) => s.split(/(?<=[はを])/u) };
+  const phraseParser = (lang: string) => (lang === 'ja' ? fakeParser : null);
+
+  it('uses the injected phrase parser for its language', () => {
+    expect(segmentPhrases('私は本を読む。', 'ja', { phraseParser })).toEqual([
+      '私は',
+      '本を',
+      '読む。',
+    ]);
+  });
+  it('splits on whitespace and line breaks before the phrase parser', () => {
+    expect(segmentPhrases('東京は\n京都を', 'ja', { phraseParser })).toEqual(['東京は', '京都を']);
+    expect(segmentPhrases('AI は 文章を 作る', 'ja', { phraseParser })).toEqual([
+      'AI',
+      'は',
+      '文章を',
+      '作る',
+    ]);
+  });
+  it('falls back to Intl.Segmenter without a phrase parser', () => {
     const units = segmentPhrases('私は本を読んでいる。', 'ja');
     expect(units.join('')).toBe('私は本を読んでいる。');
-    expect(units).toContain('読んでいる。');
-    // Intl.Segmenter would give "読ん" / "で" / "いる"
-    expect(units).not.toContain('で');
+    expect(units.some((u) => /^[\p{P}]+$/u.test(u))).toBe(false);
   });
   it('splits space-separated languages into words with trailing punctuation kept', () => {
     expect(segmentPhrases('Hello,  big world.', 'en')).toEqual(['Hello,', 'big', 'world.']);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMockLM, steppingClock } from '../testing/mock-lm';
 import type { Validation } from './json';
+import type { LMSession } from './lm';
 import {
   createIfAvailable,
   GenerationError,
@@ -98,6 +99,90 @@ describe('prepareModel', () => {
     expect(progress).toEqual([0, 0.5, 1]);
     expect(lm.calls.destroy).toBe(1);
   });
+
+  it('does not check or create with an already aborted signal', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const lm = createMockLM({ availability: () => 'downloadable' });
+    await expect(prepareModel(lm, {}, () => {}, ac.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(lm.calls.availability).toBe(0);
+    expect(lm.calls.create).toHaveLength(0);
+  });
+
+  it('never calls create() when cancelled while availability() is pending', async () => {
+    let answer: (a: Availability) => void = () => {};
+    const lm = createMockLM({
+      availability: () =>
+        new Promise<Availability>((r) => {
+          answer = r;
+        }),
+    });
+    const ac = new AbortController();
+    const p = prepareModel(lm, {}, () => {}, ac.signal);
+    await Promise.resolve();
+    ac.abort(new DOMException('cancelled', 'AbortError'));
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    // availability() answers only after the cancel: create() must still not run
+    answer('downloadable');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(lm.calls.create).toHaveLength(0);
+  });
+
+  it('bounds a hanging availability() with a timeout', async () => {
+    const lm = createMockLM({ availability: () => never<Availability>() });
+    await expect(prepareModel(lm, {}, () => {}, undefined, 10)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(lm.calls.create).toHaveLength(0);
+  });
+
+  it('settles on cancel even if create() never settles, and destroys a late session', async () => {
+    const base = createMockLM({ availability: () => 'downloadable' });
+    let finish: (s: LMSession) => void = () => {};
+    let destroyed = 0;
+    const lm = {
+      ...base,
+      create: () =>
+        new Promise<LMSession>((r) => {
+          finish = r;
+        }),
+    };
+    const ac = new AbortController();
+    const p = prepareModel(lm, {}, () => {}, ac.signal);
+    await new Promise((r) => setTimeout(r, 0));
+    ac.abort(new DOMException('cancelled', 'AbortError'));
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    finish({
+      prompt: async () => '',
+      promptStreaming: () => new ReadableStream(),
+      destroy: () => {
+        destroyed += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(destroyed).toBe(1);
+    // no availability() after a cancelled create()
+    expect(base.calls.availability).toBe(1);
+  });
+
+  it('stops reporting progress after the cancel', async () => {
+    const ac = new AbortController();
+    const progress: number[] = [];
+    const lm = createMockLM({ availability: () => 'downloadable', downloadProgress: [0.1, 0.2] });
+    const p = prepareModel(
+      lm,
+      {},
+      (x) => {
+        progress.push(x);
+        ac.abort(new DOMException('cancelled', 'AbortError'));
+      },
+      ac.signal,
+    );
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    expect(progress).toEqual([0.1]);
+  });
 });
 
 describe('withSession', () => {
@@ -125,7 +210,8 @@ describe('withSession', () => {
   });
   it('destroys a session whose create() finishes after the abort', async () => {
     let finishCreate: () => void = () => {};
-    const base = createMockLM();
+    // a create() that ignores its signal and still returns a session later
+    const base = createMockLM({ ignoreSignal: true });
     const lm: typeof base = {
       ...base,
       create: (o) =>

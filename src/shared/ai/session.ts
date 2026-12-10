@@ -4,7 +4,7 @@ import { type Clock, defaultClock, type ErrorInfo, errorInfo, round } from '../u
 import { isAbortError, raceSignal, withTimeout } from './abort';
 import type { Validation } from './json';
 import { parseJson } from './json';
-import type { LMSession, LMStatic } from './lm';
+import { AVAILABILITY_CHECK_MS, boundedAvailability, type LMSession, type LMStatic } from './lm';
 
 export interface StreamResult {
   text: string;
@@ -74,23 +74,42 @@ export async function createIfAvailable(
   return { session: await lm.create(options), availability };
 }
 
-/** Explicit user action: download (if needed) and create a session, reporting progress 0..1. */
+/**
+ * Explicit user action: download (if needed) and create a session, reporting progress 0..1.
+ * Settles on its own when `signal` aborts, even if availability() / create() ignore it: create()
+ * is never called after the abort, a session created late is destroyed, and progress stops.
+ * availability() is bounded by `availabilityMs` (TimeoutError); the download itself is not.
+ */
 export async function prepareModel(
   lm: LMStatic,
   options: LanguageModelCreateCoreOptions,
   onProgress: (loaded: number) => void,
-  signal?: AbortSignal,
+  signal: AbortSignal = new AbortController().signal,
+  availabilityMs: number = AVAILABILITY_CHECK_MS,
 ): Promise<{ availabilityBefore: Availability; availabilityAfter: Availability }> {
-  const availabilityBefore = await lm.availability(options);
-  const session = await lm.create({
+  signal.throwIfAborted();
+  const bounded = boundedAvailability(lm, signal, availabilityMs);
+  const availabilityBefore = await bounded.availability(options);
+  signal.throwIfAborted();
+  const creating = lm.create({
     ...options,
     signal,
     monitor(m) {
-      m.addEventListener('downloadprogress', (e) => onProgress((e as ProgressEvent).loaded));
+      m.addEventListener('downloadprogress', (e) => {
+        if (!signal.aborted) onProgress((e as ProgressEvent).loaded);
+      });
     },
   });
+  const session = await raceSignal(creating, signal, () => {
+    // a create() that finishes after the abort must not leave a session behind
+    creating.then(
+      (s) => s.destroy(),
+      () => undefined,
+    );
+  });
   session.destroy();
-  const availabilityAfter = await lm.availability(options);
+  signal.throwIfAborted();
+  const availabilityAfter = await bounded.availability(options);
   return { availabilityBefore, availabilityAfter };
 }
 
@@ -173,8 +192,11 @@ class InvalidOutputError extends Error {
 }
 
 export interface GenerateJsonOptions<T> {
-  /** create() options: languages and the system prompt (initialPrompts). */
-  create: LanguageModelCreateOptions;
+  /**
+   * create() options: languages and the system prompt (initialPrompts). `signal` and `monitor`
+   * are set by generateJson itself (per-attempt timeout; generation never downloads).
+   */
+  create: LanguageModelCreateOptions & { signal?: never; monitor?: never };
   prompt: LanguageModelPrompt;
   /** JSON Schema passed as responseConstraint. */
   schema: Record<string, unknown>;

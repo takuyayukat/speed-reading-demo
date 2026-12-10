@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { keyDiff } from '../shared/i18n/index';
-import { APP_MESSAGES } from './messages';
+import { APP_MESSAGES, DEFAULT_SOURCE_URL, sourceUrl } from './messages';
+
+describe('sourceUrl', () => {
+  it('defaults to the GitHub repository', () => {
+    expect(sourceUrl(undefined)).toBe(DEFAULT_SOURCE_URL);
+    expect(sourceUrl('')).toBe(DEFAULT_SOURCE_URL);
+    expect(DEFAULT_SOURCE_URL).toMatch(/^https:\/\/github\.com\//);
+  });
+  it('accepts an http(s) URL from VITE_SOURCE_URL and ignores anything else', () => {
+    expect(sourceUrl(' https://example.com/src ')).toBe('https://example.com/src');
+    expect(sourceUrl('javascript:alert(1)')).toBe(DEFAULT_SOURCE_URL);
+    expect(sourceUrl('not a url')).toBe(DEFAULT_SOURCE_URL);
+  });
+});
 
 describe('app messages', () => {
   it('ja and en have the same keys and placeholders', () => {

@@ -1,12 +1,14 @@
 // Top page: environment check (design.md §3.1 / §3.2). Paths are built from BASE_URL (§12.1).
 import './shared/styles/base.css';
-import { createEnvController, type EnvState } from './app/env-controller';
-import { APP_MESSAGES, POLICY_URL } from './i18n/messages';
+import { APP_MESSAGES, POLICY_URL, sourceUrl } from './i18n/messages';
 import { ENV_MESSAGES } from './shared/i18n/env-messages';
 import { createTranslate, resolveUiLang, type UiLang } from './shared/i18n/index';
 import { h, replaceKeepingFocus } from './shared/ui/dom';
-import { renderEnvPanel } from './shared/ui/env-panel';
+import { createEnvController, type EnvState } from './shared/ui/env-controller';
+import { createEnvPanel } from './shared/ui/env-panel';
 import { envView } from './shared/ui/env-view';
+
+const SOURCE_URL = sourceUrl(import.meta.env.VITE_SOURCE_URL);
 
 const UI_LANG_KEY = 'sr:ui-lang';
 const LANG_CACHE_KEY = 'sr:langs';
@@ -36,9 +38,19 @@ const controller = createEnvController({
   cacheKey: LANG_CACHE_KEY,
   onChange: (s) => {
     envState = s;
-    render();
+    renderPanel();
   },
 });
+
+// Built once: state changes (e.g. every download progress event) only update the panel in place.
+const panel = createEnvPanel({
+  onPrepare: () => void controller.prepare(),
+  onCancel: () => controller.cancel(),
+});
+
+function renderPanel(): void {
+  panel.update(envView({ ...envState, uiLang }, createTranslate(ENV_MESSAGES[uiLang])));
+}
 
 function setUiLang(next: UiLang): void {
   uiLang = next;
@@ -47,14 +59,14 @@ function setUiLang(next: UiLang): void {
   } catch {
     // not saved: the choice lasts for this page view only
   }
-  render();
+  renderPage();
 }
 
-function render(): void {
+/** The whole page; runs only at start and when the UI language changes. */
+function renderPage(): void {
   const app = document.getElementById('app');
   if (!app) return;
   const t = createTranslate(APP_MESSAGES[uiLang]);
-  const tEnv = createTranslate(ENV_MESSAGES[uiLang]);
   document.documentElement.lang = uiLang;
   document.title = t('app.title');
 
@@ -67,12 +79,6 @@ function render(): void {
     text: t('ui.switchLang'),
   });
   switchLang.addEventListener('click', () => setUiLang(uiLang === 'ja' ? 'en' : 'ja'));
-
-  const view = envView({ ...envState, uiLang }, tEnv);
-  const panel = renderEnvPanel(view, {
-    onPrepare: () => void controller.prepare(),
-    onCancel: () => controller.cancel(),
-  });
 
   const footer = h(
     'footer',
@@ -89,6 +95,8 @@ function render(): void {
       {},
       t('footer.version', { version: __APP_VERSION__ }),
       ' · ',
+      h('a', { href: SOURCE_URL, rel: 'noopener', target: '_blank', text: t('footer.source') }),
+      ' · ',
       h('a', { href: `${import.meta.env.BASE_URL}poc/`, text: t('footer.poc') }),
     ),
   );
@@ -100,12 +108,13 @@ function render(): void {
       { class: 'page' },
       h('header', { class: 'app-header' }, h('h1', { text: t('app.title') }), switchLang),
       h('p', { text: t('app.lead') }),
-      panel,
+      panel.element,
       h('p', { class: 'muted', text: t('app.wip') }),
       footer,
     ),
   );
+  renderPanel();
 }
 
-render();
+renderPage();
 void controller.start();

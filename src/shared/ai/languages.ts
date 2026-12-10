@@ -117,26 +117,53 @@ export interface DetectOptions {
   key?: string;
   now?: Clock;
   date?: () => Date;
+  /** a superseded detection: rejects with the reason and leaves the cache alone */
+  signal?: AbortSignal;
 }
 
-/** Default candidates: the fixed list plus the user's browser languages (primary subtags). */
+interface GlobalLike {
+  navigator?: { languages?: readonly string[] };
+  speechSynthesis?: { getVoices(): readonly { lang: string }[] };
+}
+
+/** Languages of the installed speech synthesis voices (may be empty until voices load). */
+function voiceLanguages(g: GlobalLike): string[] {
+  try {
+    return (g.speechSynthesis?.getVoices() ?? []).map((v) => v.lang).filter((l) => l !== '');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Default candidates (design.md §3.3): the fixed list, the user's browser languages and the
+ * languages of the speech synthesis voices, as primary subtags.
+ */
 export function defaultCandidates(g: object = globalThis): string[] {
-  const nav = (g as { navigator?: { languages?: readonly string[] } }).navigator;
-  return buildCandidates(CANDIDATE_LANGUAGES, nav?.languages ?? []);
+  const glob = g as GlobalLike;
+  return buildCandidates(
+    CANDIDATE_LANGUAGES,
+    glob.navigator?.languages ?? [],
+    voiceLanguages(glob),
+  );
 }
 
 /**
  * Probes every candidate (in parallel) and saves the supported list to the cache.
  * Pass an LMStatic wrapped with boundedAvailability() so a hanging probe cannot block.
+ * The cache is kept when every probe failed (a temporary error must not erase a good result).
  */
 export async function detectSupportedLanguages(
   lm: LMStatic,
   opts: DetectOptions = {},
 ): Promise<string[]> {
+  opts.signal?.throwIfAborted();
   const candidates = opts.candidates ?? defaultCandidates();
   const { probes } = await probeLanguages(lm, candidates, opts.now);
+  opts.signal?.throwIfAborted();
   const languages = supportedFrom(probes);
-  if (opts.store && opts.key) {
+  const answered = probes.some((p) => p.result !== undefined);
+  if (opts.store && opts.key && answered) {
     const cache: LanguageCache = {
       languages,
       checkedAt: (opts.date?.() ?? new Date()).toISOString(),

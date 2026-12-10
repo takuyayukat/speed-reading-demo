@@ -32,12 +32,13 @@ Node.js 26 LTS is used in CI and recommended locally.
 
 ### Build settings / ビルド設定
 
-| Variable         | Default                | Purpose                                                                             |
-| ---------------- | ---------------------- | ----------------------------------------------------------------------------------- |
-| `VITE_BASE`      | `/speed-reading-demo/` | Public base path (`/` for Firebase Hosting)                                         |
-| `VITE_OT_TOKENS` | empty                  | Origin trial tokens, comma separated; emitted as `<meta http-equiv="origin-trial">` |
+| Variable          | Default                | Purpose                                                                             |
+| ----------------- | ---------------------- | ----------------------------------------------------------------------------------- |
+| `VITE_BASE`       | `/speed-reading-demo/` | Public base path (`/` for Firebase Hosting)                                         |
+| `VITE_OT_TOKENS`  | empty                  | Origin trial tokens, comma separated; emitted as `<meta http-equiv="origin-trial">` |
+| `VITE_SOURCE_URL` | this GitHub repository | Footer "source code" link (http/https only)                                         |
 
-In GitHub Actions these come from repository variables (`vars.VITE_BASE`, `vars.VITE_OT_TOKENS`).
+In GitHub Actions these come from repository variables (`vars.VITE_BASE`, `vars.VITE_OT_TOKENS`, `vars.VITE_SOURCE_URL`).
 
 The production build adds a Content-Security-Policy `<meta>` (including `require-trusted-types-for 'script'`). AI output is rendered with `textContent` only; `npm run check` fails on `innerHTML` and similar HTML-string sinks.
 

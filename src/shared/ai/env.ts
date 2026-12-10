@@ -4,7 +4,13 @@
 import { getRecognitionCtor } from '../speech/recognition';
 import { type ErrorInfo, errorInfo } from '../util';
 import { raceSignal } from './abort';
-import { majorVersion, parseChromeVersion } from './env-info';
+import {
+  type BrowserInfo,
+  detectMobile,
+  type MobileHints,
+  majorVersion,
+  parseBrowser,
+} from './env-info';
 import {
   AUDIO_INPUT_OPTIONS,
   AVAILABILITY_CHECK_MS,
@@ -27,7 +33,8 @@ export interface EnvCheck {
   modelError?: ErrorInfo;
   /** only when `audioInput: true` was requested (language learning, method B) */
   audioInput?: ModelStatus;
-  browser: { brand: string; version: string } | null;
+  browser: BrowserInfo | null;
+  /** major version of `browser` (for other Chromium browsers, their own version) */
   chromeMajor: number | null;
   mobile: boolean | null;
   speechRecognition: boolean;
@@ -43,8 +50,7 @@ export interface CheckOptions {
   timeoutMs?: number;
 }
 
-interface NavigatorLike {
-  userAgent?: string;
+interface NavigatorLike extends MobileHints {
   userAgentData?: { brands?: { brand: string; version: string }[]; mobile?: boolean };
 }
 
@@ -66,7 +72,7 @@ export async function checkEnvironment(opts: CheckOptions = {}): Promise<EnvChec
   const ms = opts.timeoutMs ?? AVAILABILITY_CHECK_MS;
   const lm = getLanguageModel(g);
   const nav = (g as { navigator?: NavigatorLike }).navigator ?? {};
-  const browser = parseChromeVersion(nav.userAgentData?.brands, nav.userAgent ?? '');
+  const browser = parseBrowser(nav.userAgentData?.brands, nav.userAgent ?? '');
   const [text, audio] = await Promise.all([
     statusOf(lm, opts.textOptions ?? BASE_TEXT_OPTIONS, ms),
     opts.audioInput ? statusOf(lm, AUDIO_INPUT_OPTIONS, ms) : Promise.resolve(undefined),
@@ -75,7 +81,7 @@ export async function checkEnvironment(opts: CheckOptions = {}): Promise<EnvChec
     model: text.status,
     browser,
     chromeMajor: majorVersion(browser?.version ?? null),
-    mobile: nav.userAgentData?.mobile ?? null,
+    mobile: detectMobile(nav),
     speechRecognition: getRecognitionCtor(g) !== null,
     speechSynthesis: 'speechSynthesis' in g,
   };
@@ -100,8 +106,16 @@ export function unsupportedReasons(check: EnvCheck): EnvReason[] {
   const reasons: EnvReason[] = [];
   if (check.mobile) reasons.push('reason.mobile');
   if (check.model === 'no-api') {
-    if (check.chromeMajor === null) reasons.push('reason.notChrome');
-    else if (check.chromeMajor < MIN_CHROME_MAJOR) reasons.push('reason.oldChrome');
+    // on phones the mobile reason already asks for desktop Chrome
+    if (!check.mobile) {
+      // other Chromium browsers (Edge, Opera, ...) need Chrome itself, not a newer version;
+      // googleChrome null (UA string only) cannot tell, so the version decides
+      if (check.browser === null || check.browser.googleChrome === false) {
+        reasons.push('reason.notChrome');
+      } else if (check.chromeMajor !== null && check.chromeMajor < MIN_CHROME_MAJOR) {
+        reasons.push('reason.oldChrome');
+      }
+    }
     reasons.push('reason.noApi');
   } else if (check.model === 'unavailable') {
     reasons.push('reason.device');

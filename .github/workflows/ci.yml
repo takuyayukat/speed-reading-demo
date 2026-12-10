@@ -32,11 +32,12 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: E2E tests (built-in AI is mocked)
         run: npm run test:e2e
-      - name: Upload Playwright report
+      # the CI reporter is 'github', so test-results/ holds traces and error context (no HTML report)
+      - name: Upload Playwright test results
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-test-results
           path: test-results/
           retention-days: 7
       - name: Build
@@ -46,6 +47,7 @@ jobs:
           # Defaults: /<repo>/ for GitHub Pages, no origin trial tokens.
           VITE_BASE: ${{ vars.VITE_BASE || format('/{0}/', github.event.repository.name) }}
           VITE_OT_TOKENS: ${{ vars.VITE_OT_TOKENS }}
+          VITE_SOURCE_URL: ${{ vars.VITE_SOURCE_URL }}
       - name: Upload Pages artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5

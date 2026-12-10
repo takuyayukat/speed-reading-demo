@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectApis, majorVersion, parseChromeVersion } from '../../src/shared/ai/env-info';
+import { detectApis, majorVersion } from '../../src/shared/ai/env-info';
 import { groupVoices } from '../../src/shared/speech/synthesis';
 import { buildReport, SUMMARY_MAX_CHARS, summarizeReport, toJson, toPocResult } from './report';
 
@@ -196,30 +196,7 @@ describe('toPocResult', () => {
 });
 
 describe('env helpers', () => {
-  const ua =
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36';
-  it('prefers the Google Chrome brand from UA-CH', () => {
-    const list = [
-      { brand: 'Not.A/Brand', version: '99.0.0.0' },
-      { brand: 'Chromium', version: '148.0.7200.10' },
-      { brand: 'Google Chrome', version: '148.0.7200.11' },
-    ];
-    expect(parseChromeVersion(list, ua)).toEqual({
-      brand: 'Google Chrome',
-      version: '148.0.7200.11',
-    });
-  });
-  it('reports Chromium for other Chromium browsers (e.g. Edge)', () => {
-    const list = [
-      { brand: 'Microsoft Edge', version: '148.0.1' },
-      { brand: 'Chromium', version: '148.0.7200.10' },
-    ];
-    expect(parseChromeVersion(list, ua)?.brand).toBe('Chromium');
-  });
-  it('falls back to the UA string', () => {
-    expect(parseChromeVersion(undefined, ua)?.version).toBe('148.0.0.0');
-    expect(parseChromeVersion(undefined, 'Firefox/130')).toBeNull();
-  });
+  // browser detection (parseBrowser) is tested in src/shared/ai/env-info.test.ts
   it('majorVersion', () => {
     expect(majorVersion('148.0.1')).toBe(148);
     expect(majorVersion(null)).toBeNull();

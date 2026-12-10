@@ -43,6 +43,25 @@ describe('candidates', () => {
     expect(c).toContain('eo');
     expect(c.filter((l) => l === 'ja')).toHaveLength(1);
   });
+  it('adds the languages of the speech synthesis voices (design.md §3.3)', () => {
+    const c = defaultCandidates({
+      navigator: { languages: ['ja-JP'] },
+      speechSynthesis: { getVoices: () => [{ lang: 'eu-ES' }, { lang: 'ja-JP' }, { lang: '' }] },
+    });
+    expect(c).toContain('eu');
+    expect(c.filter((l) => l === 'ja')).toHaveLength(1);
+  });
+  it('ignores a failing getVoices()', () => {
+    const c = defaultCandidates({
+      navigator: { languages: [] },
+      speechSynthesis: {
+        getVoices: () => {
+          throw new Error('nope');
+        },
+      },
+    });
+    expect(c[0]).toBe('en');
+  });
 });
 
 describe('probeLanguages', () => {
@@ -130,6 +149,44 @@ describe('detectSupportedLanguages / getCachedLanguages', () => {
     await expect(
       detectSupportedLanguages(createMockLM(), { candidates: ['en'], store: failing, key: 'k' }),
     ).resolves.toEqual(['en']);
+  });
+
+  it('keeps the previous cache when every probe failed (e.g. all timed out)', async () => {
+    const store = memoryStore();
+    store.setItem('sr:langs', JSON.stringify({ languages: ['en', 'ja'], checkedAt: 'x' }));
+    const lm = createMockLM({
+      availability: () => {
+        throw new DOMException('slow', 'TimeoutError');
+      },
+    });
+    const langs = await detectSupportedLanguages(lm, {
+      candidates: ['en', 'ja'],
+      store,
+      key: 'sr:langs',
+    });
+    expect(langs).toEqual([]);
+    expect(getCachedLanguages(store, 'sr:langs')).toEqual(['en', 'ja']);
+  });
+
+  it('rejects without touching the cache when the signal aborted during the probes', async () => {
+    const store = memoryStore();
+    store.setItem('sr:langs', JSON.stringify({ languages: ['en'], checkedAt: 'x' }));
+    const ac = new AbortController();
+    const lm = createMockLM({
+      availability: () => {
+        ac.abort(new DOMException('superseded', 'AbortError'));
+        return 'available';
+      },
+    });
+    await expect(
+      detectSupportedLanguages(lm, {
+        candidates: ['en', 'ja'],
+        store,
+        key: 'sr:langs',
+        signal: ac.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(getCachedLanguages(store, 'sr:langs')).toEqual(['en']);
   });
 });
 

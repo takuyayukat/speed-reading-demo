@@ -42,7 +42,8 @@ describe('runInSession', () => {
   });
   it('destroys a session whose create() finishes after the timeout', async () => {
     let finishCreate: () => void = () => {};
-    const base = createMockLM();
+    // a create() that ignores its signal and still returns a session later
+    const base = createMockLM({ ignoreSignal: true });
     const lm: typeof base = {
       ...base,
       create: (o) =>

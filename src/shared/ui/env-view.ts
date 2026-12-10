@@ -39,6 +39,8 @@ export interface EnvView {
   status: string | null;
   /** 0..1 for a determinate bar, null for an indeterminate one; undefined: no bar */
   progress?: number | null;
+  /** fixed accessible name of the bar (its value carries the percentage) */
+  progressLabel: string;
   showCancel: boolean;
   cancelLabel: string;
 }
@@ -48,6 +50,7 @@ type Common = Omit<EnvView, 'tone' | 'headline'>;
 const empty = (t: Translate<EnvMessageKey>): Common => ({
   title: t('env.title'),
   cancelLabel: t('env.prepare.cancel'),
+  progressLabel: t('env.prepare.progressLabel'),
   rows: [],
   reasons: [],
   requirements: null,

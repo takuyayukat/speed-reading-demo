@@ -21,19 +21,21 @@
 | `ai/json.ts`                                                          | `parseJson` と検証結果の型                                                                                                                             |                          |
 | `ai/languages.ts`                                                     | 対応言語の動的判定・キャッシュ・組み合わせ確認・表示名（design.md §3.3）                                                                               |                          |
 | `ai/env.ts`                                                           | 環境チェック（`checkEnvironment`）と非対応の理由                                                                                                       | `speech/recognition.ts`  |
-| `ai/env-info.ts`                                                      | 診断用の環境情報（Chrome の版・UA-CH・GPU など）                                                                                                       |                          |
+| `ai/env-info.ts`                                                      | ブラウザ判定（`parseBrowser`: Google Chrome と他の Chromium 系を区別）、モバイル判定（`detectMobile`）、診断用の環境情報                               |                          |
 | `text/script.ts`                                                      | `usesSpaces`（文字体系の判定）                                                                                                                         |                          |
-| `text/segment.ts`                                                     | 語数・文字数、文分割、読む単位への分割（ja は BudouX の文節）                                                                                          | `budoux`                 |
+| `text/segment.ts`                                                     | 語数・文字数、文分割、読む単位への分割（文節パーサーは呼び出し側が渡す。速読は `src/core/segment.ts` で BudouX を渡す）                                | なし                     |
 | `text/normalize.ts` / `text/similarity.ts`                            | 比較前の正規化、Dice 係数・編集距離                                                                                                                    |                          |
 | `speech/recognition.ts` / `speech/synthesis.ts`                       | 音声認識・読み上げのラッパー                                                                                                                           |                          |
 | `i18n/index.ts` / `i18n/env-messages.ts`                              | UI 文言の仕組み（ja / en）と環境チェックパネルの文言                                                                                                   |                          |
-| `ui/dom.ts` / `ui/env-view.ts` / `ui/env-panel.ts` / `ui/progress.ts` | DOM ヘルパー、環境チェックパネル（表示内容の計算と描画）、進捗バー                                                                                     |                          |
+| `ui/dom.ts` / `ui/env-view.ts` / `ui/env-panel.ts` / `ui/progress.ts` | DOM ヘルパー、環境チェックパネル（表示内容の計算と、要素を保持したままの差分更新）、進捗バー                                                           |                          |
+| `ui/env-controller.ts`                                                | 環境チェック画面の状態と処理（DOM なし）。デモ固有の確認は `checkOptions`（例: 語学の `audioInput`）/ `prepareOptions` で渡す                          |                          |
 | `styles/base.css`                                                     | 共通の見た目（ダークモード対応）                                                                                                                       |                          |
 | `testing/mock-lm.ts`                                                  | `LanguageModel` のモック（Vitest）                                                                                                                     |                          |
 
 - テストは各ファイルの隣の `*.test.ts`（一緒にコピーする）
-- **デモ固有の処理は書かない**（デモ固有は `src/core/` や `src/app/`）。例: 速読の根拠照合は `src/core/verify.ts`
-- 外部 npm 依存は `budoux`（dependencies）と `@types/dom-chromium-ai`（devDependencies）だけ。コピー先の `package.json` に同じ版で入れる
+- **デモ固有の処理は書かない**（デモ固有は `src/core/` や `src/app/`）。例: 速読の根拠照合は `src/core/verify.ts`、BudouX による読む単位は `src/core/segment.ts`
+- **実行時の npm 依存は 0**。型だけ `@types/dom-chromium-ai`（devDependencies）を使う。`boundary.test.ts` が `src/shared/` の外（npm パッケージ・`src/core/`・`src/app/`・`poc/`）の import を検出して失敗させる
+- 音声系の確認（`audioInput` / `speechRecognition` / `speechSynthesis`）は `checkEnvironment` と `EnvController` の `checkOptions` で取得できる。パネルへの音声行の表示は語学デモ（P2）で追加する
 
 ## 語学デモへコピーする際の手順
 
@@ -51,7 +53,7 @@
    diff -r ../speed-reading-demo/src/shared src/shared   # コピー先だけの変更があれば、先に元へ反映する
    rm -rf src/shared && cp -R ../speed-reading-demo/src/shared src/shared
    ```
-3. 依存をそろえる: `budoux` と `@types/dom-chromium-ai` を元の `package.json` と同じ版で入れる。`tsconfig.json` の `types` に `dom-chromium-ai` を入れる
+3. 依存をそろえる: `@types/dom-chromium-ai` を元の `package.json` と同じ版で入れる（devDependencies）。`tsconfig.json` の `types` に `dom-chromium-ai` と（`boundary.test.ts` 用に）`node` を入れる。`budoux` は不要
 4. コピー先の `src/shared/SOURCE.md` の冒頭に「コピー元」表を足す（元リポジトリ・コミット SHA・日付）。この表はコピー先だけに置き、次回のコピーでも残す（手順 2 の前に退避しておく）
 5. コピー先で `npm run check && npm test && npm run build` を通す
 6. 共通部分を**コピー先で**直したくなったら、まず元（このリポジトリ）で直してから手順 1 からやり直す（片方だけの修正を作らない）
@@ -64,4 +66,5 @@
 | `storage`（設定・履歴・書き出し / 読み込み）                 | 未実装。速読訓練の P1-c（履歴保存）で追加する                                                                          |
 | `types.d.ts`（自前の型宣言）                                 | 置いていない。`LanguageModel` は `@types/dom-chromium-ai`、音声認識は `speech/recognition.ts` の構造的な型で足りている |
 | `testing/` の `SpeechRecognition` / `speechSynthesis` モック | 各テスト内の小さなモックで足りているため未作成                                                                         |
-| zh / th の BudouX モデル                                     | 同梱しない（gzip で約 60 KB 増えるため）。Prompt API が対応したら `text/segment.ts` に足す                             |
+| zh / th の BudouX モデル                                     | 同梱しない（gzip で約 60 KB 増えるため）。Prompt API が対応したら `src/core/segment.ts`（速読側）に足す                |
+| 環境チェックパネルの音声行（音声認識・読み上げ・音声入力）   | 未実装。判定と `checkOptions` はあり、表示（`env-view.ts`）は語学デモの P2 で追加する                                  |

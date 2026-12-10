@@ -9,7 +9,7 @@ const tEn = createTranslate(ENV_MESSAGES.en);
 
 const check = (over: Partial<EnvCheck> = {}): EnvCheck => ({
   model: 'available',
-  browser: { brand: 'Google Chrome', version: '158.0.1.2' },
+  browser: { brand: 'Google Chrome', version: '158.0.1.2', googleChrome: true, source: 'ua-ch' },
   chromeMajor: 158,
   mobile: false,
   speechRecognition: true,
@@ -113,7 +113,7 @@ describe('envView', () => {
         check: check({
           model: 'no-api',
           chromeMajor: 140,
-          browser: { brand: 'Google Chrome', version: '140' },
+          browser: { brand: 'Google Chrome', version: '140', googleChrome: true, source: 'ua-ch' },
         }),
         languages: null,
       }),
@@ -145,6 +145,35 @@ describe('envView', () => {
     );
     expect(v.rows[0]).toEqual({ label: 'ブラウザ', value: '不明' });
     expect(v.reasons).toEqual(['内蔵 AI の状態を確認できませんでした（TimeoutError）。']);
+  });
+
+  it('shows a plain browser name (no diagnostic notes) when only the UA string is known', () => {
+    const v = envView(
+      input({
+        check: check({
+          browser: {
+            brand: 'Chrome / Chromium',
+            version: '158.0.0.0',
+            googleChrome: null,
+            source: 'ua',
+          },
+        }),
+      }),
+      t,
+    );
+    expect(v.rows[0]).toEqual({ label: 'ブラウザ', value: 'Chrome / Chromium 158.0.0.0' });
+  });
+
+  it('gives the progress bar a fixed label (the percentage is read from its value)', () => {
+    const v = envView(
+      input({
+        check: check({ model: 'downloadable' }),
+        prepare: { phase: 'running', progress: 0.42 },
+      }),
+      t,
+    );
+    expect(v.progressLabel).toBe('モデルのダウンロード');
+    expect(v.progressLabel).not.toMatch(/42/);
   });
 
   it('shows "checking" and "none" for the language row', () => {

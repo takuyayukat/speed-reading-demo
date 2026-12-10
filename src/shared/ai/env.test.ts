@@ -56,6 +56,37 @@ describe('checkEnvironment', () => {
     expect(b).toMatchObject({ model: 'error', modelError: { name: 'TimeoutError' } });
   });
 
+  it('names other Chromium browsers and detects mobiles without userAgentData', async () => {
+    const edge = await checkEnvironment({
+      g: {
+        navigator: {
+          userAgent: 'Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36 Edg/140.0.1',
+          userAgentData: {
+            brands: [
+              { brand: 'Chromium', version: '140' },
+              { brand: 'Microsoft Edge', version: '140' },
+            ],
+            mobile: false,
+          },
+        },
+      },
+    });
+    expect(edge).toMatchObject({
+      browser: { brand: 'Microsoft Edge', googleChrome: false },
+      chromeMajor: 140,
+      mobile: false,
+    });
+    const iphone = await checkEnvironment({
+      g: {
+        navigator: {
+          userAgent:
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/148.0.7200.10 Mobile/15E148 Safari/604.1',
+        },
+      },
+    });
+    expect(iphone).toMatchObject({ model: 'no-api', mobile: true });
+  });
+
   it('detects speech APIs including the webkit prefix', async () => {
     const c = await checkEnvironment({
       g: { navigator: {}, webkitSpeechRecognition: class {}, speechSynthesis: {} },
@@ -71,7 +102,7 @@ describe('checkEnvironment', () => {
 
 const base: EnvCheck = {
   model: 'available',
-  browser: { brand: 'Google Chrome', version: '158' },
+  browser: { brand: 'Google Chrome', version: '158', googleChrome: true, source: 'ua-ch' },
   chromeMajor: 158,
   mobile: false,
   speechRecognition: true,
@@ -96,6 +127,44 @@ describe('unsupportedReasons', () => {
       'reason.mobile',
       'reason.noApi',
     ]);
+  });
+  it('asks for Google Chrome (not a newer version) in other Chromium browsers', () => {
+    const edge = {
+      brand: 'Microsoft Edge',
+      version: '140',
+      googleChrome: false,
+      source: 'ua-ch',
+    } as const;
+    expect(
+      unsupportedReasons({ ...base, model: 'no-api', browser: edge, chromeMajor: 140 }),
+    ).toEqual(['reason.notChrome', 'reason.noApi']);
+    // UA string only (Chrome or Chromium unknown): judge by the version
+    const ua = {
+      brand: 'Chrome / Chromium',
+      version: '140',
+      googleChrome: null,
+      source: 'ua',
+    } as const;
+    expect(unsupportedReasons({ ...base, model: 'no-api', browser: ua, chromeMajor: 140 })).toEqual(
+      ['reason.oldChrome', 'reason.noApi'],
+    );
+  });
+  it('on phones, explains the device instead of asking for (another) Chrome', () => {
+    const ios = {
+      brand: 'Chrome for iOS',
+      version: '148',
+      googleChrome: false,
+      source: 'ua',
+    } as const;
+    expect(
+      unsupportedReasons({
+        ...base,
+        model: 'no-api',
+        browser: ios,
+        chromeMajor: 148,
+        mobile: true,
+      }),
+    ).toEqual(['reason.mobile', 'reason.noApi']);
   });
   it('points to device requirements when unavailable, and to the error otherwise', () => {
     expect(unsupportedReasons({ ...base, model: 'unavailable' })).toEqual(['reason.device']);

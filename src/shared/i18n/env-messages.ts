@@ -25,6 +25,7 @@ const ja = {
   'env.prepare.note':
     '数 GB のダウンロードです。従量制でない回線で実行してください。ボタンを押すまでダウンロードは始まりません。',
   'env.prepare.cancel': '中止',
+  'env.prepare.progressLabel': 'モデルのダウンロード',
   'env.prepare.progress': 'ダウンロード中… {percent}%',
   'env.prepare.loading': 'モデルを読み込み中…（初回は 10 秒ほどかかります）',
   'env.prepare.failed': '準備に失敗しました（{error}）',
@@ -70,6 +71,7 @@ const en: Record<EnvMessageKey, string> = {
   'env.prepare.note':
     'This downloads several GB. Use an unmetered connection. Nothing is downloaded until you press the button.',
   'env.prepare.cancel': 'Cancel',
+  'env.prepare.progressLabel': 'Model download',
   'env.prepare.progress': 'Downloading… {percent}%',
   'env.prepare.loading': 'Loading the model… (about 10 seconds the first time)',
   'env.prepare.failed': 'Preparation failed ({error})',

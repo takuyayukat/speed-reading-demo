@@ -4,7 +4,9 @@ export type Child = Node | string | null | undefined | false;
 
 /**
  * Replaces the children of `root` and moves focus back to the element with the same
- * `data-focus` key, so re-rendering (e.g. on every progress event) keeps keyboard focus.
+ * `data-focus` key, so re-rendering (e.g. on a UI language switch) keeps keyboard focus.
+ * Frequently changing parts (download progress) should be updated in place instead
+ * (see env-panel.ts).
  */
 export function replaceKeepingFocus(root: Element, ...nodes: Node[]): void {
   const key = document.activeElement?.getAttribute('data-focus');

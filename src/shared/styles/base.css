@@ -142,7 +142,8 @@ a {
   color: var(--muted);
 }
 
-.env-progress {
+/* the panel toggles this box with `hidden`, which `display: flex` would otherwise override */
+.env-progress:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
