@@ -27,6 +27,28 @@ describe('cleanOutput', () => {
     expect(cleanOutput('No ending', 'en')).toBe('No ending');
   });
 
+  it('keeps units and symbols that end a value (review S1)', () => {
+    expect(cleanOutput('気温は約25℃', 'ja')).toBe('気温は約25℃');
+    expect(cleanOutput('距離は3㎞', 'ja')).toBe('距離は3㎞');
+    expect(cleanOutput('気温は −5°', 'ja')).toBe('気温は −5°');
+    expect(cleanOutput('She learned C++', 'en')).toBe('She learned C++');
+    expect(cleanOutput('It rose by 50%', 'en')).toBe('It rose by 50%');
+    expect(cleanOutput('Price: 30 €', 'fr')).toBe('Price: 30 €');
+  });
+
+  it('keeps German closing quotes, even in a later sentence (review S1)', () => {
+    expect(cleanOutput('Er sagte: „Hallo.“', 'de')).toBe('Er sagte: „Hallo.“');
+    expect(cleanOutput('Sie lachte. Er sagte: „Hallo“', 'de')).toBe(
+      'Sie lachte. Er sagte: „Hallo“',
+    );
+    expect(cleanOutput('He said “yes.”', 'en')).toBe('He said “yes.”');
+  });
+
+  it('still removes an opening quote dangling after a space', () => {
+    expect(cleanOutput('The end. “', 'en')).toBe('The end.');
+    expect(cleanOutput('La fin. «', 'fr')).toBe('La fin.');
+  });
+
   it('trims whitespace', () => {
     expect(cleanOutput('  hello.\n\n', 'en')).toBe('hello.');
   });
@@ -62,6 +84,10 @@ describe('hasForeignScript', () => {
   it('accepts Hangul and Hanja in Korean', () => {
     expect(hasForeignScript('그는 學校에 갔다.', 'ko')).toBe(false);
     expect(hasForeignScript('그는 がっこう에 갔다.', 'ko')).toBe(true);
+  });
+  it('accepts Greek letters used as symbols in any language (review S5)', () => {
+    expect(hasForeignScript('The Ω crystal emits β rays.', 'en')).toBe(false);
+    expect(hasForeignScript('Ω結晶はβ線を出す。', 'ja')).toBe(false);
   });
   it('falls back to Latin only for an invalid language code', () => {
     expect(hasForeignScript('hello', 'not a lang!')).toBe(false);

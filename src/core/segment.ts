@@ -1,7 +1,7 @@
 // Reading units of the speed reading demo (design-speed-reading.md §4.1 / §4.2 / §7 core/segment).
 // Japanese RSVP units are BudouX phrases (confirmed by PoC-4 on 2026-12-08). BudouX is a
 // dependency of this demo only, so it lives here and is passed to the shared segmenter.
-import { loadDefaultJapaneseParser } from 'budoux';
+import { jaModel, Parser } from 'budoux';
 import { usesSpaces } from '../shared/text/script';
 import { type PhraseParser, segmentPhrases, splitSentences } from '../shared/text/segment';
 
@@ -11,7 +11,9 @@ import { type PhraseParser, segmentPhrases, splitSentences } from '../shared/tex
  * fall back to Intl.Segmenter. Add the loader here when a zh / th language becomes supported.
  */
 const PARSER_LOADERS: Record<string, () => PhraseParser> = {
-  Jpan: loadDefaultJapaneseParser,
+  // the plain Parser: loadDefaultJapaneseParser() returns the HTML-processing one, whose HTML
+  // parsing (DOMParser.parseFromString) the demo never uses
+  Jpan: () => new Parser(jaModel),
 };
 const parsers = new Map<string, PhraseParser>();
 

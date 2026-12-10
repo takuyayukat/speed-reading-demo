@@ -15,21 +15,27 @@ const PASSAGE = {
 };
 const EVIDENCE = ['Mia sold 12 lanterns on Monday.', 'Tom bought 3 red lamps on Friday.'];
 
+let serial = 0;
+/** n new questions (a refill never repeats an accepted one) */
 function questions(n: number) {
-  return Array.from({ length: n }, (_, i) => ({
-    question: `Question ${i + 1}?`,
-    correct: `RIGHT ${i + 1}`,
-    distractors: [`wrong a${i}`, `wrong b${i}`, `wrong c${i}`],
-    evidence: EVIDENCE[i % 2],
-  }));
+  return Array.from({ length: n }, (_, i) => {
+    serial += 1;
+    return {
+      question: `Question ${serial}?`,
+      correct: `RIGHT ${serial}`,
+      distractors: [`wrong a${serial}`, `wrong b${serial}`, `wrong c${serial}`],
+      evidence: EVIDENCE[i % 2],
+    };
+  });
 }
 
-/** Answers right (or wrong while `wrong()` says so) by finding the RIGHT choice. */
-function solve(text: string, wrong: boolean): number[] {
+/** Answers right by finding the RIGHT choice, except the first `wrongCount` questions. */
+function solve(text: string, wrongCount: number): number[] {
   return text
     .split(/^Q\d+\. /m)
     .slice(1)
-    .map((b) => {
+    .map((b, i) => {
+      const wrong = i < wrongCount;
       const choices = b
         .split('\n')
         .map((l) => /^\s*(\d)\) (.*)$/.exec(l)?.[2])
@@ -40,19 +46,33 @@ function solve(text: string, wrong: boolean): number[] {
 }
 
 interface Script {
-  passage?: 'ok' | 'hang' | 'broken';
+  /** 'foreign-once': the first passage has Hangul (rejected, retried) */
+  passage?: 'ok' | 'hang' | 'broken' | 'foreign-once';
   /** solve calls answered wrong before answering right */
   wrongSolves?: number;
+  /** wrong answers per solve call (overrides wrongSolves); later calls are all right */
+  wrongPerCall?: number[];
+  /** passage responses by call number (1-based); default PASSAGE */
+  passages?: (call: number) => string | Promise<string>;
+  ignoreSignal?: boolean;
 }
 
 function scriptedLM(script: Script = {}) {
   let wrong = script.wrongSolves ?? 0;
+  let solveCall = 0;
+  let passageCall = 0;
   return createMockLM({
+    ignoreSignal: script.ignoreSignal,
     respond: (input, options) => {
       const kind = schemaKind(options);
       if (kind === 'passage') {
+        passageCall += 1;
+        if (script.passages) return script.passages(passageCall);
         if (script.passage === 'hang') return never<string>();
         if (script.passage === 'broken') return 'not json';
+        if (script.passage === 'foreign-once' && passageCall === 1) {
+          return JSON.stringify({ title: '등불', paragraphs: ['미아는 등불을 팔았다.'] });
+        }
         return JSON.stringify(PASSAGE);
       }
       if (kind === 'questions') {
@@ -63,9 +83,14 @@ function scriptedLM(script: Script = {}) {
         return JSON.stringify({ questions: questions(n) });
       }
       if (kind === 'answers') {
-        const w = wrong > 0;
-        if (w) wrong -= 1;
-        return JSON.stringify({ answers: solve(promptText(input), w) });
+        solveCall += 1;
+        let count = 0;
+        if (script.wrongPerCall) count = script.wrongPerCall[solveCall - 1] ?? 0;
+        else if (wrong > 0) {
+          wrong -= 1;
+          count = Number.POSITIVE_INFINITY;
+        }
+        return JSON.stringify({ answers: solve(promptText(input), count) });
       }
       throw new Error(`unexpected ${kind}`);
     },
@@ -352,5 +377,134 @@ describe('trainer: reading controls and settings', () => {
   it('defaults come from DEFAULT_SETTINGS', () => {
     const { trainer } = setup();
     expect(trainer.state.settings.category).toBe(DEFAULT_SETTINGS.category);
+  });
+
+  it('debugInfo reports the units skipped by frame drops', async () => {
+    const { trainer, clock } = setup({}, { lang: 'en' });
+    trainer.start();
+    await flush();
+    trainer.play();
+    clock.run(60_000);
+    await flush(40);
+    expect(trainer.debugInfo()?.reading.skippedUnits).toBe(0);
+  });
+});
+
+describe('trainer: generation progress (review S3 / nit)', () => {
+  it('reports the length so far and the target instead of relying on the text', async () => {
+    const { trainer, states } = setup({}, { lang: 'en', length: 'short' });
+    trainer.start();
+    await flush();
+    const progress = states
+      .filter((s) => s.screen === 'generating' && s.generation.progress !== null)
+      .map((s) => s.generation.progress);
+    expect(progress.length).toBeGreaterThan(0);
+    // en "short" is about 200 words; the mock passage has 13 words in 1 paragraph
+    expect(progress.at(-1)).toEqual({ count: 13, target: 200, unit: 'words', paragraphs: 1 });
+  });
+
+  it('clears the streamed passage when the passage is retried', async () => {
+    const { trainer, states } = setup({ passage: 'foreign-once' }, { lang: 'en' });
+    trainer.start();
+    await flush(40);
+    const retry = states.find((s) => s.generation.retries === 1);
+    expect(retry?.generation.partial).toBeNull();
+    expect(retry?.generation.progress).toBeNull();
+    expect(trainer.state.passage?.title).toBe('Lanterns');
+  });
+});
+
+describe('trainer: generate everything first + insufficient (review S4)', () => {
+  it('asks before reading, and reads after the questions were recreated', async () => {
+    const { trainer } = setup({ wrongSolves: 7 }, { lang: 'en', generateAllFirst: true });
+    trainer.start();
+    await flush(80);
+    expect(trainer.state.screen).toBe('questions');
+    expect(trainer.state.questions.status).toBe('insufficient');
+    expect(trainer.state.reading.elapsedMs).toBeNull();
+    expect(trainer.state.passage?.title).toBe('Lanterns');
+    trainer.regenerateQuestions();
+    expect(trainer.state.questions.status).toBe('waiting');
+    await flush(60);
+    expect(trainer.state.screen).toBe('reading');
+    expect(trainer.state.reading.state).toBe('idle');
+    expect(trainer.state.questions.status).toBe('ready');
+  });
+});
+
+describe('trainer: a run replaced by a newer one (review S10)', () => {
+  it('ignores the stages and the passage of the replaced run', async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const OLD = { title: 'OLD', paragraphs: ['Old text that should never be shown at all.'] };
+    const { trainer, states } = setup(
+      {
+        ignoreSignal: true,
+        passages: async (call) => {
+          if (call === 1) {
+            await gate;
+            return JSON.stringify(OLD);
+          }
+          return JSON.stringify(PASSAGE);
+        },
+      },
+      { lang: 'en' },
+    );
+    trainer.start();
+    await flush();
+    trainer.newPassage();
+    await flush();
+    expect(trainer.state.screen).toBe('reading');
+    expect(trainer.state.passage?.title).toBe('Lanterns');
+    const mark = states.length;
+    release?.();
+    await flush(40);
+    expect(trainer.state.passage?.title).toBe('Lanterns');
+    expect(trainer.state.screen).toBe('reading');
+    expect(trainer.state.notice).toBeNull();
+    expect(states.slice(mark).some((s) => s.generation.partial?.title === 'OLD')).toBe(false);
+  });
+});
+
+describe('trainer: counters are reset for a new question set (review nit)', () => {
+  it('regenerateQuestions starts again from 0 / 5', async () => {
+    // first set: 2 valid, then every check fails -> insufficient with 2
+    const { trainer, clock } = setup(
+      { wrongPerCall: [3, 5, 5, 5, 5, 5, 5] },
+      { lang: 'en', generateAllFirst: false },
+    );
+    trainer.start();
+    await flush();
+    trainer.play();
+    clock.run(60_000);
+    await flush(80);
+    expect(trainer.state.questions.status).toBe('insufficient');
+    expect(trainer.state.generation.valid).toBe(2);
+    trainer.regenerateQuestions();
+    expect(trainer.state.questions).toMatchObject({ valid: 0, target: 5, status: 'waiting' });
+    expect(trainer.state.generation).toMatchObject({ valid: 0, target: 5 });
+  });
+});
+
+describe('trainer: reading again (review nit)', () => {
+  it('marks a result of a second reading as a re-read', async () => {
+    const { trainer, clock } = setup({}, { lang: 'en' });
+    trainer.start();
+    await flush();
+    trainer.play();
+    clock.run(60_000);
+    await flush(40);
+    trainer.submit();
+    expect(trainer.state.reread).toBe(false);
+    trainer.readAgain();
+    trainer.play();
+    clock.run(60_000);
+    trainer.submit();
+    expect(trainer.state.screen).toBe('result');
+    expect(trainer.state.reread).toBe(true);
+    trainer.newPassage();
+    expect(trainer.state.reread).toBe(false);
   });
 });

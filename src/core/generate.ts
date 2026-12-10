@@ -486,6 +486,7 @@ export async function generatePassage(
   const max = call.maxContinuations ?? DEFAULT_MAX_CONTINUATIONS;
   let units = countUnits(passageText(passage), opts.lang);
   let continuations = 0;
+  let attempted = false;
   const t1 = now();
   while (
     target.unit === 'chars' &&
@@ -495,6 +496,7 @@ export async function generatePassage(
     const sentences = Math.ceil((target.count - units.count) / CHARS_PER_SENTENCE);
     const paragraphs = Math.max(1, Math.ceil(sentences / target.sentencesPerParagraph));
     const base = passage;
+    attempted = true;
     try {
       const added = await streamJson(lm, {
         ...call,
@@ -524,7 +526,8 @@ export async function generatePassage(
     passage,
     continuations,
     units,
-    timings: { passageMs, continuationMs: continuations > 0 ? round(now() - t1) : 0 },
+    // a failed continuation took time too (kept for the tuning stats)
+    timings: { passageMs, continuationMs: attempted ? round(now() - t1) : 0 },
   };
 }
 

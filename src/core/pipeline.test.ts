@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockLM, promptText } from '../shared/testing/mock-lm';
 import type { RawQuestion } from './generate';
 import { createExercise, type ExerciseOptions, type StageEvent } from './pipeline';
@@ -15,11 +15,16 @@ const PASSAGE = {
   ],
 };
 
-type Spec = 'good' | 'bad-evidence' | 'bad-answer' | 'foreign' | 'dup' | 'schema';
+type Spec = 'good' | 'bad-evidence' | 'bad-answer' | 'foreign' | 'dup' | 'schema' | 'reworded';
 type Round = Spec[] | 'hang' | 'broken';
 
 let serial = 0;
+let lastGood: RawQuestion | null = null;
 function makeQuestion(spec: Spec): unknown {
+  if (spec === 'reworded' && lastGood) {
+    // the last good question asked again in other words (same answer)
+    return { ...lastGood, question: lastGood.question.replace('?', ' again?') };
+  }
   serial += 1;
   const k = serial;
   const q: RawQuestion = {
@@ -40,6 +45,7 @@ function makeQuestion(spec: Spec): unknown {
     case 'schema':
       return { ...q, distractors: ['only one'] };
     default:
+      lastGood = q;
       return q;
   }
 }
@@ -198,37 +204,111 @@ describe('createExercise', () => {
     expect(qs.stats.attempts).toBe(3);
   });
 
-  it('stops refilling at reading done + the time limit', async () => {
-    const { lm } = scripted((r) =>
-      r === 1 ? ['good', 'good', 'good', 'bad-answer', 'good'] : 'hang',
-    );
-    const ex = createExercise(base, { lm, rng: mulberry32(7), limits: { afterReadMs: 40 } });
-    await ex.passage;
-    await tick(30);
-    let settled = false;
-    void ex.questions.then(() => {
-      settled = true;
+  describe('time limit (fake timers)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     });
-    await tick(30);
-    expect(settled).toBe(false); // no deadline before the reader finishes
-    ex.readingDone();
-    const qs = await ex.questions;
-    expect(qs.status).toBe('ready');
-    expect(qs.questions).toHaveLength(4);
-    expect(qs.stats.timedOut).toBe(true);
-    expect(lm.calls.destroy).toBe(lm.calls.create.length);
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('stops refilling at reading done + the time limit', async () => {
+      const { lm } = scripted((r) =>
+        r === 1 ? ['good', 'good', 'good', 'bad-answer', 'good'] : 'hang',
+      );
+      const ex = createExercise(base, {
+        lm,
+        rng: mulberry32(7),
+        limits: { afterReadMs: 60_000 },
+      });
+      await ex.passage;
+      let settled = false;
+      void ex.questions.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(settled).toBe(false); // no deadline before the reader finishes
+      ex.readingDone();
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const qs = await ex.questions;
+      expect(qs.status).toBe('ready');
+      expect(qs.questions).toHaveLength(4);
+      expect(qs.stats.timedOut).toBe(true);
+      expect(lm.calls.destroy).toBe(lm.calls.create.length);
+    });
+
+    it('reports insufficient at the time limit with fewer than 3 questions', async () => {
+      const { lm } = scripted((r) => (r === 1 ? ['good', 'bad-answer'] : 'hang'));
+      const ex = createExercise(
+        { ...base, questionCount: 2 },
+        { lm, rng: mulberry32(8), limits: { afterReadMs: 60_000 } },
+      );
+      ex.readingDone();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const qs = await ex.questions;
+      expect(qs.status).toBe('insufficient');
+      expect(qs.questions).toHaveLength(1);
+    });
+
+    it('generate-all-first starts the time limit when the passage is ready', async () => {
+      const { lm } = scripted((r) => (r === 1 ? ['good', 'good', 'good'] : 'hang'));
+      const ex = createExercise(
+        { ...base, mode: 'generate-all-first' },
+        { lm, rng: mulberry32(12), limits: { afterReadMs: 60_000 } },
+      );
+      let settled = false;
+      void ex.questions.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const qs = await ex.questions;
+      expect(qs.status).toBe('ready');
+      expect(qs.questions).toHaveLength(3);
+    });
   });
 
-  it('reports insufficient at the time limit with fewer than 3 questions', async () => {
-    const { lm } = scripted((r) => (r === 1 ? ['good', 'bad-answer'] : 'hang'));
-    const ex = createExercise(
-      { ...base, questionCount: 2 },
-      { lm, rng: mulberry32(8), limits: { afterReadMs: 10 } },
+  it('rejects a question that repeats an accepted one in other words (review S9)', async () => {
+    const { lm, log } = scripted((r) =>
+      r === 1 ? ['good', 'good', 'good', 'good', 'reworded'] : ['good'],
     );
-    ex.readingDone();
+    const ex = createExercise(base, { lm, rng: mulberry32(21) });
     const qs = await ex.questions;
-    expect(qs.status).toBe('insufficient');
-    expect(qs.questions).toHaveLength(1);
+    expect(qs.status).toBe('ready');
+    expect(qs.questions).toHaveLength(5);
+    expect(log.requested).toEqual([5, 1]);
+    expect(qs.stats.rejected).toContainEqual({ reason: 'duplicate', count: 1 });
+    const texts = qs.questions.map((q) => q.question);
+    expect(texts.some((t) => t.includes('again'))).toBe(false);
+  });
+
+  it('regenerateQuestions cancels a running question set; nothing of it leaks (review S10)', async () => {
+    const { lm } = scripted((r) => (r === 1 ? 'hang' : good5));
+    const events: StageEvent[] = [];
+    const ex = createExercise(base, { lm, rng: mulberry32(22), onStage: (e) => events.push(e) });
+    await ex.passage;
+    await tick();
+    const first = ex.questions;
+    const firstDone = first.then(
+      () => 'resolved',
+      (e: unknown) => (e as Error).name,
+    );
+    const mark = events.length;
+    const second = await ex.regenerateQuestions();
+    expect(await firstDone).toBe('AbortError');
+    expect(second.status).toBe('ready');
+    expect(second.stats.run).toBe(2);
+    const after = events.slice(mark);
+    const ready = after.filter((e) => e.stage === 'questions-ready');
+    expect(ready).toHaveLength(1);
+    // only the new run reported progress: 5 valid in one round, never the old run's 0
+    const progress = after.flatMap((e) => (e.stage === 'questions-progress' ? [e.valid] : []));
+    expect(progress).toEqual([5]);
+    expect(await ex.questions).toBe(second);
+    expect(lm.calls.destroy).toBe(lm.calls.create.length);
   });
 
   it('retries an AI call that timed out', async () => {
@@ -278,17 +358,6 @@ describe('createExercise', () => {
     void ex.questions.then(() => order.push('questions'));
     await ex.passage.then(() => order.push('passage'));
     expect(order).toEqual(['questions', 'passage']);
-  });
-
-  it('generate-all-first starts the time limit when the passage is ready', async () => {
-    const { lm } = scripted((r) => (r === 1 ? ['good', 'good', 'good'] : 'hang'));
-    const ex = createExercise(
-      { ...base, mode: 'generate-all-first' },
-      { lm, rng: mulberry32(12), limits: { afterReadMs: 20 } },
-    );
-    const qs = await ex.questions;
-    expect(qs.status).toBe('ready');
-    expect(qs.questions).toHaveLength(3);
   });
 
   it('regenerateQuestions makes a new question set for the same passage', async () => {

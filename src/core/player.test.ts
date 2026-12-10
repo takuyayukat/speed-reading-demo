@@ -258,4 +258,19 @@ describe('createPlayer', () => {
     clock.advance(1000);
     expect(player.index).toBe(at);
   });
+
+  it('counts the units passed over within one frame (never painted) for tuning (review nit)', () => {
+    const clock = fakeClock();
+    // 1000 WPM = 60 ms per word
+    const player = createPlayer(units([0, 0, 0, 0, 0]), { lang: 'en', speed: 1000 }, clock);
+    player.play();
+    expect(player.skippedUnits()).toBe(0);
+    // one 200 ms frame (a jank under MAX_FRAME_GAP_MS): units 1, 2 and 3 are due; 1 and 2 are
+    // never painted
+    clock.advance(200, 200);
+    expect(player.index).toBe(3);
+    expect(player.skippedUnits()).toBe(2);
+    clock.advance(1000, 10);
+    expect(player.skippedUnits()).toBe(2);
+  });
 });

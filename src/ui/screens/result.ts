@@ -86,7 +86,7 @@ export function createResultScreen(ctx: ScreenContext): Screen {
           { class: 'q-text' },
           h('strong', { text: t(ok ? 'result.correct' : 'result.wrong') }),
           ' ',
-          q.question,
+          h('span', { lang: state.lang, text: q.question }),
         ),
         h('p', {
           text: t('result.yourAnswer', {
@@ -122,7 +122,13 @@ export function createResultScreen(ctx: ScreenContext): Screen {
                 'mark',
                 {},
                 s.text,
-                h('sup', { class: 'mark-label', text: s.marks.map((q) => `Q${q + 1}`).join(',') }),
+                // once per evidence, at its end (overlapping evidence would repeat it)
+                s.labels.length > 0
+                  ? h('sup', {
+                      class: 'mark-label',
+                      text: s.labels.map((q) => `Q${q + 1}`).join(','),
+                    })
+                  : null,
               ),
         ),
       ),
@@ -144,6 +150,7 @@ export function createResultScreen(ctx: ScreenContext): Screen {
     'section',
     { class: 'screen screen-result' },
     title,
+    state.reread ? h('p', { class: 'result-reread notice', text: t('result.reread') }) : null,
     summary,
     h('div', { class: 'actions' }, again, next, change),
     h('h3', { text: t('result.answers') }),

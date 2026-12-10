@@ -5,6 +5,7 @@ import type { Question } from './generate';
 import {
   filterValid,
   hasDuplicateChoices,
+  isSameQuestion,
   matchEvidence,
   precheckQuestion,
   solveIndependently,
@@ -32,6 +33,47 @@ describe('matchEvidence', () => {
   it('works for Japanese', () => {
     const ja = '花子は二〇一九年に京都を訪れた。そこで赤い自転車を買った。';
     expect(matchEvidence(ja, '「そこで赤い自転車を買った」', 'ja').kind).toBe('exact');
+  });
+  it('rejects a quote that is only a fragment (review S2)', () => {
+    // too short: under 4 words / 10 characters
+    expect(matchEvidence(passage, 'Mia', 'en').kind).toBe('none');
+    expect(matchEvidence(passage, 'a red bicycle', 'en').kind).toBe('none');
+    const ja = '花子は二〇一九年に京都を訪れた。そこで赤い自転車を買った。';
+    expect(matchEvidence(ja, 'た', 'ja').kind).toBe('none');
+    expect(matchEvidence(ja, '赤い自転車', 'ja').kind).toBe('none');
+  });
+  it('rejects a quote shorter than half of its sentence (review S2)', () => {
+    const long =
+      'On the first cold morning of the year, Mia carried twelve lanterns up the hill to the old tower.';
+    expect(matchEvidence(long, 'Mia carried twelve lanterns', 'en').kind).toBe('none');
+    expect(
+      matchEvidence(long, 'Mia carried twelve lanterns up the hill to the old tower', 'en').kind,
+    ).toBe('exact');
+  });
+  it('accepts a quote spanning two sentences', () => {
+    expect(
+      matchEvidence(passage, 'Mia visited Oslo in 2019. She bought a red bicycle there.', 'en')
+        .kind,
+    ).toBe('exact');
+  });
+});
+
+describe('isSameQuestion', () => {
+  const q = (question: string, correct: string): Question => ({
+    question,
+    choices: ['x', correct, 'y', 'z'],
+    answerIndex: 1,
+    evidence: '',
+  });
+  it('detects the same question reworded slightly with the same answer (review S9)', () => {
+    const a = q('How many lanterns did Mia sell?', 'Twelve');
+    expect(isSameQuestion(a, q('How many lanterns did Mia sell', 'twelve'))).toBe(true);
+    expect(isSameQuestion(a, q('How many lanterns did Mia sell on Monday?', 'Twelve.'))).toBe(true);
+  });
+  it('keeps different questions, even when the wording is close', () => {
+    const a = q('When did the shop close early?', 'On Friday');
+    expect(isSameQuestion(a, q('Why did the shop close early?', 'A storm'))).toBe(false);
+    expect(isSameQuestion(a, q('Who painted the shop sign?', 'On Friday'))).toBe(false);
   });
 });
 

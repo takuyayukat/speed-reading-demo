@@ -41,22 +41,22 @@ describe('highlightSegments', () => {
       'en',
     );
     expect(segs[0]).toEqual([
-      { text: 'Mia sold 12 lanterns on Monday.', marks: [1] },
-      { text: ' ', marks: [] },
-      { text: 'Tom bought 3 red lamps on Friday.', marks: [0] },
+      { text: 'Mia sold 12 lanterns on Monday.', marks: [1], labels: [1] },
+      { text: ' ', marks: [], labels: [] },
+      { text: 'Tom bought 3 red lamps on Friday.', marks: [0], labels: [0] },
     ]);
-    expect(segs[1]).toEqual([{ text: PARAGRAPHS[1], marks: [] }]);
+    expect(segs[1]).toEqual([{ text: PARAGRAPHS[1], marks: [], labels: [] }]);
   });
 
-  it('merges overlapping evidence of several questions', () => {
+  it('merges overlapping evidence; each label only at the end of its evidence (review nit)', () => {
     const segs = highlightSegments(
       PARAGRAPHS,
       ['Mia sold 12 lanterns on Monday.', 'Mia sold 12 lanterns'],
       'en',
     );
     expect(segs[0]?.slice(0, 2)).toEqual([
-      { text: 'Mia sold 12 lanterns', marks: [0, 1] },
-      { text: ' on Monday.', marks: [0] },
+      { text: 'Mia sold 12 lanterns', marks: [0, 1], labels: [1] },
+      { text: ' on Monday.', marks: [0], labels: [0] },
     ]);
   });
 });

@@ -252,8 +252,21 @@ test('settings -> generation -> RSVP -> answers -> result (?debug)', async ({ pa
   await reading.getByRole('button', { name: '再開' }).click();
   await expect(reading.locator('.read-state')).toHaveText('');
 
+  // holding Space: the key repeat does not toggle again and again (review S8)
+  await page.keyboard.down('Space');
+  await page.keyboard.down('Space');
+  await page.keyboard.down('Space');
+  await page.keyboard.up('Space');
+  await expect(reading.locator('.read-state')).toHaveText('一時停止中');
+  await page.keyboard.press('Space');
+  await expect(reading.locator('.read-state')).toHaveText('');
+
+  // the passage text is marked with its language (review S7)
+  await expect(reading.locator('.rsvp')).toHaveAttribute('lang', 'en');
+
   await page.clock.runFor(60_000);
   await expect(page.getByRole('heading', { name: '問題' })).toBeVisible();
+  await expect(page.locator('.q-list')).toHaveAttribute('lang', 'en');
   await answerAllCorrectly(page);
   await page.getByRole('button', { name: '採点する' }).click();
 
@@ -268,6 +281,8 @@ test('settings -> generation -> RSVP -> answers -> result (?debug)', async ({ pa
   // evidence highlighted in the passage (Q4 and Q5 share a sentence)
   await expect(result.locator('.result-passage mark')).toHaveCount(4);
   await expect(result.locator('.result-passage mark').last()).toContainText('Q4,Q5');
+  await expect(result.locator('.result-passage .mark-label')).toHaveCount(4);
+  await expect(result.locator('.result-reread')).toHaveCount(0);
 
   // ?debug: the stats JSON and a copy button
   const json = result.locator('.debug-json');
@@ -282,8 +297,28 @@ test('settings -> generation -> RSVP -> answers -> result (?debug)', async ({ pa
   const saved = await page.evaluate(() => localStorage.getItem('sr:settings'));
   expect(JSON.parse(saved ?? '{}')).toMatchObject({ lang: 'en', speed: { wpm: 248 } });
 
-  // again: the same passage from the start
+  // again: the same passage from the start; the result is marked as a re-read (review nit)
   await result.getByRole('button', { name: '同じ文章をもう一度' }).click();
+  await page.getByRole('button', { name: '読み始める' }).click();
+  await page.clock.runFor(60_000);
+  await answerAllCorrectly(page);
+  await page.getByRole('button', { name: '採点する' }).click();
+  await expect(page.locator('.result-reread')).toContainText('2 回目以降');
+});
+
+test('generate everything first: too few questions are reported before reading (review S4)', async ({
+  page,
+}) => {
+  await withFakeLM(page, { wrongSolves: 7 });
+  await page.goto('./');
+  await page.getByLabel('文章の言語').selectOption({ label: '英語' });
+  await page.getByLabel('問題まで全部作ってから読み始める').check();
+  await page.getByRole('button', { name: '文章を作って始める' }).click();
+  const screen = page.locator('.screen-questions');
+  await expect(screen.getByRole('status').first()).toHaveText('問題を作れませんでした。');
+  await expect(screen).toContainText('文章はまだ読んでいません');
+  await screen.getByRole('button', { name: '問題だけ作り直す' }).click();
+  await expect(page.getByRole('heading', { name: '読む' })).toBeVisible();
   await expect(page.getByRole('button', { name: '読み始める' })).toBeVisible();
 });
 
@@ -317,8 +352,13 @@ test('generation can be cancelled while the passage streams in', async ({ page }
     screen.getByText('AI が生成した架空の文章です（事実とは異なります）。'),
   ).toBeVisible();
   await expect(screen.locator('.gen-status')).toHaveText('文章を作成中…');
-  // the part streamed so far is shown
-  await expect(screen.locator('.preview-title')).toHaveText('The Lantern Shop');
+  // only the title and the length so far: the text itself is not shown before speed reading
+  // (user decision 2026-12-10, review S3)
+  await expect(screen.locator('.gen-title')).toHaveText('The Lantern Shop');
+  await expect(screen.locator('.gen-progress')).toHaveText(/^\d+ \/ 200 語（1 段落）$/);
+  await expect(screen.getByRole('progressbar', { name: '文章の長さ' })).toBeVisible();
+  await expect(page.getByText(/Mira opened/)).toHaveCount(0);
+  await expect(screen.locator('.gen-preview')).toHaveCount(0);
   const cancel = screen.getByRole('button', { name: '中断' });
   await expect(cancel).toBeFocused();
   await cancel.click();
@@ -332,6 +372,16 @@ test('generation can be cancelled while the passage streams in', async ({ page }
       ),
     )
     .toBeGreaterThan(0);
+});
+
+test('?debug shows the streamed passage while generating', async ({ page }) => {
+  await withFakeLM(page, { mode: 'hang' });
+  await page.goto('./?debug');
+  await page.getByLabel('文章の言語').selectOption({ label: '英語' });
+  await page.getByRole('button', { name: '文章を作って始める' }).click();
+  const preview = page.locator('.screen-generating .gen-preview');
+  await expect(preview).toContainText('Mira opened');
+  await expect(preview.locator('.preview-body')).toHaveAttribute('lang', 'en');
 });
 
 test('the settings screen follows the UI language and keeps the choices', async ({ page }) => {

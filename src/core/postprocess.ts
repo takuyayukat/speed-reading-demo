@@ -2,12 +2,17 @@
 // trailing garbage removal and foreign-script detection (PoC 2026-12-08 saw " [" at the end,
 // romanized glosses in Japanese titles and Korean mixed into Japanese questions).
 
-/** Trailing characters that never end a sentence: openers, dashes, separators, stray symbols. */
-const TRAILING_JUNK = /[\s\p{Ps}\p{Pi}\p{Pd}\p{Pc}\p{Sm}\p{Sk}\p{So}*#,、，;；:：/\\|~]+$/u;
-/** A straight quote standing alone at the end (an opening quote with nothing after it). */
-const DANGLING_QUOTE = /\s["']$/;
+/**
+ * Trailing characters that never end a sentence: openers, dashes, separators and the stray
+ * symbols seen in the PoC. Symbols that can end a value (℃ ° ㎞ % + €) are not included, and
+ * initial quotes (Pi) are not either: German closes with “ (U+201C, a Pi character).
+ */
+const TRAILING_JUNK = /[\s\p{Ps}\p{Pd}\p{Pc}*#,、，;；:：/\\|~]+$/u;
+/** A quote standing alone at the end after a space (an opening quote with nothing after it). */
+const DANGLING_QUOTE = /\s["'\p{Pi}]+$/u;
 const OPENER = /\p{Ps}/u;
-const CLOSER = /\p{Pe}/u;
+/** Pi / Pf close too: German „…“ opens with a Ps character and closes with a Pi one. */
+const CLOSER = /[\p{Pe}\p{Pi}\p{Pf}]/u;
 const TERMINATOR = /[.!?。！？…]/u;
 
 /**
@@ -73,11 +78,14 @@ function allowedScripts(script: string | undefined): string[] {
 
 const allowedCache = new Map<string, RegExp>();
 
-/** Letters allowed in `lang`: its main script(s), Latin (names, acronyms) and Common/Inherited. */
+/**
+ * Letters allowed in `lang`: its main script(s), Latin (names, acronyms), Greek (symbols such as
+ * Ω or β, common in fictional science) and Common/Inherited.
+ */
 function allowedLetters(lang: string): RegExp {
   const cached = allowedCache.get(lang);
   if (cached) return cached;
-  const scripts = ['Latn', 'Zyyy', 'Zinh'];
+  const scripts = ['Latn', 'Grek', 'Zyyy', 'Zinh'];
   for (const s of allowedScripts(mainScript(lang))) {
     try {
       new RegExp(`\\p{Script=${s}}`, 'u');
@@ -93,7 +101,8 @@ function allowedLetters(lang: string): RegExp {
 
 /**
  * true if `text` has letters from a writing system the language does not use (e.g. Hangul in
- * Japanese). Latin letters are always allowed (names, units, acronyms such as "AI").
+ * Japanese). Latin letters are always allowed (names, units, acronyms such as "AI"), and so are
+ * Greek letters (symbols such as "β rays").
  */
 export function hasForeignScript(text: string, lang: string): boolean {
   const allowed = allowedLetters(lang);

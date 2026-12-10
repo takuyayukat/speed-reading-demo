@@ -2,9 +2,16 @@
 // settings -> generating -> reading -> questions -> result -> again / next.
 // DOM-free so the flow can be unit-tested with the LanguageModel mock and a fake frame clock;
 // the screens (src/ui/screens) render TrainerState and call these actions.
-import type { Passage, Question } from '../core/generate';
+import {
+  type LengthKey,
+  type Passage,
+  passageText,
+  type Question,
+  targetLength,
+} from '../core/generate';
 import {
   createExercise,
+  DEFAULT_QUESTION_COUNT,
   type Exercise,
   type PipelineLimits,
   type PipelineStats,
@@ -16,6 +23,7 @@ import { type DisplayUnit, toDisplayUnits } from '../core/segment';
 import { clampSpeed, type SpeedUnit, speedUnitOf } from '../core/timing';
 import type { KeyValueStore } from '../shared/ai/languages';
 import type { LMStatic } from '../shared/ai/lm';
+import { countUnits } from '../shared/text/segment';
 import { errorInfo } from '../shared/util';
 import { clampUnitN, loadSettings, resolveLang, type Settings, saveSettings } from './settings';
 
@@ -34,8 +42,13 @@ export interface TrainerState {
   notice: Notice | null;
   generation: {
     step: GenerationStep;
-    /** the passage while it streams in */
+    /**
+     * The passage while it streams in. Not shown to the reader (they would read it before speed
+     * reading, review S3); only the ?debug screen shows it.
+     */
     partial: Passage | null;
+    /** length of the passage so far against the target (what the generating screen shows) */
+    progress: GenerationProgress | null;
     /** valid questions so far / questions wanted */
     valid: number;
     target: number;
@@ -67,6 +80,17 @@ export interface TrainerState {
     error: string | null;
   };
   result: ScoreResult | null;
+  /** the result is of a second (or later) reading of the same passage and questions */
+  reread: boolean;
+}
+
+export interface GenerationProgress {
+  /** words or characters so far */
+  count: number;
+  /** target length (core/generate targetLength) */
+  target: number;
+  unit: 'words' | 'chars';
+  paragraphs: number;
 }
 
 export interface DebugInfo {
@@ -83,6 +107,8 @@ export interface DebugInfo {
     speedUnit: SpeedUnit;
     elapsedMs: number | null;
     measuredSpeed: number | null;
+    /** units passed over by frame drops (never painted) */
+    skippedUnits: number;
   };
 }
 
@@ -128,6 +154,41 @@ export interface Trainer {
 
 const abortReason = (why: string) => new DOMException(why, 'AbortError');
 
+function freshGeneration(generateAllFirst: boolean): TrainerState['generation'] {
+  return {
+    step: 'passage',
+    partial: null,
+    progress: null,
+    valid: 0,
+    target: DEFAULT_QUESTION_COUNT,
+    retries: 0,
+    generateAllFirst,
+  };
+}
+
+function freshQuestions(): TrainerState['questions'] {
+  return {
+    status: 'waiting',
+    list: [],
+    answers: [],
+    valid: 0,
+    target: DEFAULT_QUESTION_COUNT,
+    error: null,
+  };
+}
+
+/** Length of the streamed passage so far against the target (review S3: no text on screen). */
+export function progressOf(partial: Passage, lang: string, length: LengthKey): GenerationProgress {
+  const target = targetLength(lang, length);
+  const now = countUnits(passageText(partial), lang);
+  return {
+    count: now.count,
+    target: target.count,
+    unit: target.unit,
+    paragraphs: partial.paragraphs.filter((p) => p.trim().length > 0).length,
+  };
+}
+
 export function createTrainer(deps: TrainerDeps): Trainer {
   let uiLang = deps.uiLang;
   const settings = loadSettings(deps.store);
@@ -137,14 +198,7 @@ export function createTrainer(deps: TrainerDeps): Trainer {
     settings,
     languages: null,
     notice: null,
-    generation: {
-      step: 'passage',
-      partial: null,
-      valid: 0,
-      target: 0,
-      retries: 0,
-      generateAllFirst: false,
-    },
+    generation: freshGeneration(false),
     lang: lang0,
     passage: null,
     reading: {
@@ -157,11 +211,14 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       elapsedMs: null,
       focusLetter: false,
     },
-    questions: { status: 'waiting', list: [], answers: [], valid: 0, target: 0, error: null },
+    questions: freshQuestions(),
     result: null,
+    reread: false,
   };
 
   let run = 0;
+  /** length setting of the current run (the settings may change meanwhile) */
+  let runLength: LengthKey = settings.length;
   let ctrl: AbortController | null = null;
   let exercise: Exercise | null = null;
   let units: DisplayUnit[] = [];
@@ -179,6 +236,9 @@ export function createTrainer(deps: TrainerDeps): Trainer {
     const lang = resolveLang(state.settings.lang, state.languages, uiLang);
     if (lang !== null) state.settings.lang = lang;
   }
+
+  /** the passage was read to the end (with this player) */
+  const readYet = (): boolean => state.reading.elapsedMs !== null;
 
   function stopPlayer(): void {
     player?.destroy();
@@ -238,14 +298,7 @@ export function createTrainer(deps: TrainerDeps): Trainer {
   ): void {
     const token = ++questionsToken;
     const signal = ctrl?.signal;
-    state.questions = {
-      status: 'waiting',
-      list: [],
-      answers: [],
-      valid: 0,
-      target: state.questions.target,
-      error: null,
-    };
+    state.questions = freshQuestions();
     promise.then(
       (set) => {
         if (token !== questionsToken) return;
@@ -253,6 +306,10 @@ export function createTrainer(deps: TrainerDeps): Trainer {
         state.questions.list = set.questions;
         state.questions.answers = set.questions.map(() => null);
         state.questions.valid = set.questions.length;
+        // "generate everything first": recreated before reading -> now the reading can start
+        if (set.status === 'ready' && state.screen === 'questions' && !readYet()) {
+          state.screen = 'reading';
+        }
         emit();
       },
       (e: unknown) => {
@@ -273,6 +330,7 @@ export function createTrainer(deps: TrainerDeps): Trainer {
         break;
       case 'passage-partial':
         g.partial = event.partial;
+        g.progress = progressOf(event.partial, state.lang, runLength);
         break;
       case 'questions':
         g.step = 'questions';
@@ -289,6 +347,11 @@ export function createTrainer(deps: TrainerDeps): Trainer {
         break;
       case 'retry':
         g.retries += 1;
+        // the rejected passage is replaced by a new one from the start
+        if (event.step === 'passage') {
+          g.partial = null;
+          g.progress = null;
+        }
         break;
       default:
         return;
@@ -311,15 +374,10 @@ export function createTrainer(deps: TrainerDeps): Trainer {
     state.lang = lang;
     state.passage = null;
     state.result = null;
+    state.reread = false;
     units = [];
-    state.generation = {
-      step: 'passage',
-      partial: null,
-      valid: 0,
-      target: 0,
-      retries: 0,
-      generateAllFirst: s.generateAllFirst,
-    };
+    runLength = s.length;
+    state.generation = freshGeneration(s.generateAllFirst);
     state.reading.focusLetter =
       s.unit.kind === 'words' && s.unit.n === 1 && speedUnitOf(lang) === 'wpm';
     state.reading.speedUnit = speedUnitOf(lang);
@@ -351,7 +409,11 @@ export function createTrainer(deps: TrainerDeps): Trainer {
           n: clampUnitN(s.unit.kind, s.unit.n),
         });
         newPlayer();
-        state.screen = 'reading';
+        // "generate everything first" already knows the questions failed: ask before reading
+        // (review S4); reading starts once recreated questions are ready (trackQuestions)
+        const failed =
+          state.questions.status === 'insufficient' || state.questions.status === 'error';
+        state.screen = s.generateAllFirst && failed ? 'questions' : 'reading';
         emit();
       },
       (e: unknown) => {
@@ -423,6 +485,7 @@ export function createTrainer(deps: TrainerDeps): Trainer {
     },
     submit() {
       if (state.screen !== 'questions' || state.questions.status !== 'ready') return;
+      if (!readYet()) return;
       state.result = score({
         lang: state.lang,
         units,
@@ -437,6 +500,8 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       if (!exercise || state.screen !== 'questions') return;
       if (state.questions.status !== 'insufficient' && state.questions.status !== 'error') return;
       requested = 0;
+      state.generation.valid = 0;
+      state.generation.target = DEFAULT_QUESTION_COUNT;
       trackQuestions(exercise.regenerateQuestions());
       emit();
     },
@@ -448,6 +513,8 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       newPlayer();
       state.questions.answers = state.questions.list.map(() => null);
       state.result = null;
+      // the reader now knows the questions and answers: the score is only a reference
+      state.reread = true;
       state.screen = 'reading';
       emit();
     },
@@ -472,6 +539,7 @@ export function createTrainer(deps: TrainerDeps): Trainer {
           speedUnit: r.speedUnit,
           elapsedMs: r.elapsedMs === null ? null : Math.round(r.elapsedMs),
           measuredSpeed: state.result?.measuredSpeed ?? null,
+          skippedUnits: player?.skippedUnits() ?? 0,
         },
       };
     },

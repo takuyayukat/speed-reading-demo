@@ -118,6 +118,19 @@ input[type="number"] {
   color: var(--muted);
 }
 
+.gen-title {
+  margin: 0.5rem 0 0.25rem;
+  font-size: 1.1rem;
+}
+
+.gen-length-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .gen-preview {
   border: 1px dashed var(--border);
   border-radius: 8px;
@@ -155,22 +168,28 @@ input[type="number"] {
   opacity: 0.6;
 }
 
-/* the focus letter is the middle column: it stays at the same x position for every word */
+/* the focus letter is the middle column: it stays at the same x position for every word.
+   minmax(0, 1fr): a long word must not widen its side column (1fr's minimum is min-content),
+   which would move the centre on narrow screens; the text overflows instead. */
 .rsvp-line {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   width: 100%;
   padding: 0 1rem;
 }
 
+/* flex-end keeps the end next to the focus letter: a too long left part overflows to the left */
 .rsvp-left {
-  text-align: right;
+  display: flex;
+  justify-content: flex-end;
   white-space: pre;
+  overflow: visible;
 }
 
 .rsvp-right {
   text-align: left;
   white-space: pre;
+  overflow: visible;
 }
 
 .rsvp-line:not(.with-focus) .rsvp-focus {

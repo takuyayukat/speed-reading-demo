@@ -1,7 +1,10 @@
-// Generating screen (design-speed-reading.md §2, design.md §7): the passage streams in, the
-// steps (passage -> questions -> check) are shown, and generation can be cancelled.
+// Generating screen (design-speed-reading.md §2, design.md §7): the steps (passage -> questions
+// -> check), the title and the length so far, and a cancel button. The passage text itself is not
+// shown: the reader would read it before speed reading (user decision 2026-12-10, review S3).
+// Only ?debug shows the streamed text.
 import type { GenerationStep, TrainerState } from '../../app/trainer';
 import { h } from '../../shared/ui/dom';
+import { progressBar, setProgress } from '../../shared/ui/progress';
 import {
   button,
   fictionNotice,
@@ -13,6 +16,34 @@ import {
 } from './common';
 
 const STEPS: GenerationStep[] = ['passage', 'questions', 'verify'];
+
+/** ?debug only: the streamed passage, updated in place (paragraph nodes are kept). */
+function createPreview(ctx: ScreenContext) {
+  const title = h('h4', { class: 'preview-title' });
+  const body = h('div', { class: 'preview-body' });
+  const element = h(
+    'section',
+    { class: 'gen-preview', 'aria-label': ctx.t('gen.preview') },
+    h('p', { class: 'hint', text: ctx.t('gen.preview') }),
+    title,
+    body,
+  );
+  return {
+    element,
+    update(state: TrainerState) {
+      const p = state.generation.partial;
+      setHidden(element, p === null);
+      title.lang = state.lang;
+      body.lang = state.lang;
+      setText(title, p?.title ?? '');
+      const paragraphs = p?.paragraphs ?? [];
+      while (body.children.length > paragraphs.length) body.lastElementChild?.remove();
+      paragraphs.forEach((text, i) => {
+        setText(body.children[i] ?? body.appendChild(h('p')), text);
+      });
+    },
+  };
+}
 
 export function createGeneratingScreen(ctx: ScreenContext): Screen {
   const { t, trainer } = ctx;
@@ -31,14 +62,17 @@ export function createGeneratingScreen(ctx: ScreenContext): Screen {
     ...stepItems.map((s) => s.li),
   );
 
-  const previewTitle = h('h4', { class: 'preview-title' });
-  const previewBody = h('div', { class: 'preview-body' });
-  const preview = h(
-    'section',
-    { class: 'gen-preview', 'aria-label': t('gen.preview') },
-    previewTitle,
-    previewBody,
+  const passageTitle = h('h3', { class: 'gen-title' });
+  const lengthText = h('span', { class: 'gen-progress' });
+  const bar = progressBar(t('gen.progressLabel'));
+  const progress = h(
+    'div',
+    { class: 'gen-length', hidden: true },
+    passageTitle,
+    h('div', { class: 'gen-length-row' }, bar, lengthText),
+    h('p', { class: 'hint', text: t('gen.hidden') }),
   );
+  const preview = ctx.debug ? createPreview(ctx) : null;
 
   const cancel = button(t('gen.cancel'), () => trainer.cancel(), { 'data-focus': 'gen-cancel' });
 
@@ -50,7 +84,8 @@ export function createGeneratingScreen(ctx: ScreenContext): Screen {
     status,
     retries,
     stepList,
-    preview,
+    progress,
+    preview?.element,
     h('div', { class: 'actions' }, cancel),
   );
 
@@ -72,17 +107,26 @@ export function createGeneratingScreen(ctx: ScreenContext): Screen {
         item.li.dataset.state = key;
       }
 
-      // streamed passage: keep the paragraph nodes, change only their text
-      const p = g.partial;
-      setHidden(preview, p === null);
-      setText(previewTitle, p?.title ?? '');
-      const paragraphs = p?.paragraphs ?? [];
-      while (previewBody.children.length > paragraphs.length)
-        previewBody.lastElementChild?.remove();
-      paragraphs.forEach((text, i) => {
-        const el = previewBody.children[i] ?? previewBody.appendChild(h('p'));
-        setText(el, text);
-      });
+      // title and length only (not the text)
+      const p = g.progress;
+      setHidden(progress, p === null);
+      passageTitle.lang = state.lang;
+      setText(passageTitle, g.partial?.title ?? '');
+      setHidden(passageTitle, !g.partial?.title);
+      if (p) {
+        setProgress(bar, p.target > 0 ? Math.min(1, p.count / p.target) : null);
+        setText(
+          lengthText,
+          t('gen.progress', {
+            count: p.count,
+            target: p.target,
+            unit: t(`gen.unit.${p.unit}`),
+            paragraphs: p.paragraphs,
+          }),
+        );
+      }
+
+      preview?.update(state);
     },
     focus() {
       // the cancel button is the only action here

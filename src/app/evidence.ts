@@ -53,6 +53,8 @@ export interface Segment {
   text: string;
   /** indexes of the questions whose evidence covers this text */
   marks: number[];
+  /** questions whose evidence ends here: the "Q1" label is shown once, after the evidence */
+  labels: number[];
 }
 
 /** Each paragraph cut into plain and highlighted parts (evidence[i] belongs to question i). */
@@ -77,11 +79,16 @@ export function highlightSegments(
       const a = points[k] ?? 0;
       const b = points[k + 1] ?? 0;
       if (b <= a) continue;
-      const marks = mine
-        .filter((r) => r.loc.start <= a && r.loc.end >= b)
-        .map((r) => r.q)
-        .sort((x, y) => x - y);
-      out.push({ text: text.slice(a, b), marks });
+      const covering = mine.filter((r) => r.loc.start <= a && r.loc.end >= b);
+      const byQuestion = (x: number, y: number) => x - y;
+      out.push({
+        text: text.slice(a, b),
+        marks: covering.map((r) => r.q).sort(byQuestion),
+        labels: covering
+          .filter((r) => r.loc.end === b)
+          .map((r) => r.q)
+          .sort(byQuestion),
+      });
     }
     return out;
   });

@@ -16,7 +16,13 @@ import {
   type Step,
   shuffleChoices,
 } from './generate';
-import { filterValid, precheckQuestion, type RejectReason, solveIndependently } from './verify';
+import {
+  filterValid,
+  isSameQuestion,
+  precheckQuestion,
+  type RejectReason,
+  solveIndependently,
+} from './verify';
 
 /** Questions asked per exercise (§3.2 ④ "必要数（既定 5）"). */
 export const DEFAULT_QUESTION_COUNT = 5;
@@ -319,7 +325,13 @@ export function createExercise(opts: ExerciseOptions, ctx: CreateExerciseContext
         }
         s.data.timings.verify += round(now() - t1);
         const result = filterValid(text, opts.lang, candidates, answers);
-        const accepted = result.valid.slice(0, needed);
+        // a refill may ask an accepted question again in other words (`avoid` is only a hint)
+        const accepted: Question[] = [];
+        for (const q of result.valid) {
+          if (accepted.length >= needed) break;
+          if ([...valid, ...accepted].some((v) => isSameQuestion(v, q))) s.reject('duplicate');
+          else accepted.push(q);
+        }
         valid.push(...accepted);
         s.data.passed += accepted.length;
         for (const r of result.rejected) for (const reason of r.reasons) s.reject(reason);

@@ -30,6 +30,8 @@ export function createQuestionsScreen(ctx: ScreenContext): Screen {
   const newPassage = button(t('q.newPassage'), () => trainer.newPassage(), {
     'data-focus': 'q-new',
   });
+  // "generate everything first": the questions failed before the passage was read (review S4)
+  const notRead = h('p', { class: 'hint q-not-read', hidden: true, text: t('q.notReadYet') });
   const recovery = h(
     'div',
     { class: 'q-recovery' },
@@ -57,6 +59,7 @@ export function createQuestionsScreen(ctx: ScreenContext): Screen {
     title,
     status,
     bar,
+    notRead,
     recovery,
     form,
     h('div', { class: 'actions secondary' }, quit),
@@ -117,7 +120,10 @@ export function createQuestionsScreen(ctx: ScreenContext): Screen {
       setHidden(bar, q.status !== 'waiting');
       setProgress(bar, q.target > 0 ? q.valid / q.target : null);
       setHidden(recovery, q.status !== 'insufficient' && q.status !== 'error');
+      setHidden(notRead, state.reading.elapsedMs !== null);
       setHidden(form, q.status !== 'ready');
+      // questions and choices are in the passage language (review S7)
+      list.lang = state.lang;
       if (q.status === 'ready' && builtFor !== q.list) build(q.list);
       q.answers.forEach((a, i) => {
         radios[i]?.forEach((r, j) => {

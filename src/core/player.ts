@@ -56,6 +56,11 @@ export interface Player {
   adjustSpeed(direction: 1 | -1): void;
   /** Playing time so far, without pauses. */
   elapsedMs(): number;
+  /**
+   * Units passed over within a single frame (due, but replaced before they were painted), e.g.
+   * after a jank shorter than MAX_FRAME_GAP_MS. For the tuning stats (?debug).
+   */
+  skippedUnits(): number;
   on<K extends keyof PlayerEvents>(event: K, fn: (e: PlayerEvents[K]) => void): () => void;
   destroy(): void;
 }
@@ -75,6 +80,7 @@ export function createPlayer(
   let elapsed = 0; // finished playing intervals
   let activeSince = 0; // start of the current playing interval
   let lastFrame = 0;
+  let skipped = 0;
   let frameId: number | null = null;
   const listeners: { [K in keyof PlayerEvents]?: Set<(e: PlayerEvents[K]) => void> } = {};
 
@@ -127,11 +133,15 @@ export function createPlayer(
       deadline += gap;
       activeSince += gap;
     }
+    let advanced = 0;
     while (now >= deadline) {
       if (index >= units.length - 1) {
         finish(Math.min(now, deadline));
         return;
       }
+      // the previous unit of this frame is replaced before it was painted
+      if (advanced > 0) skipped += 1;
+      advanced += 1;
       // set the deadline first: a "unit" listener may pause and read it
       deadline += durationAt(index + 1);
       show(index + 1);
@@ -217,6 +227,7 @@ export function createPlayer(
     setSpeed,
     adjustSpeed: (direction) => setSpeed(Math.round(speed * (1 + direction * SPEED_STEP))),
     elapsedMs: () => (state === 'playing' ? elapsed + clock.now() - activeSince : elapsed),
+    skippedUnits: () => skipped,
     on(event, fn) {
       let set = listeners[event] as Set<typeof fn> | undefined;
       if (!set) {

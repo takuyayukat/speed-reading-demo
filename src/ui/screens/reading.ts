@@ -14,6 +14,9 @@ import {
   setText,
 } from './common';
 
+/** Keys of the reading screen (design §4.3). */
+const KEYS = new Set([' ', 'ArrowLeft', 'ArrowUp', 'ArrowDown']);
+
 const isTyping = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName));
@@ -87,6 +90,11 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
     if (trainer.state.screen !== 'reading' || e.altKey || e.ctrlKey || e.metaKey) return;
     if (isTyping(e.target)) return;
     const idle = trainer.state.reading.state === 'idle';
+    if (KEYS.has(e.key) && e.repeat) {
+      // a held key repeats: Space would toggle many times, ↑ would jump to the limit (review S8)
+      e.preventDefault();
+      return;
+    }
     switch (e.key) {
       case ' ':
         // also when a control button has focus: Space always means pause / resume here
@@ -123,6 +131,9 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
     element,
     update(state: TrainerState) {
       const r = state.reading;
+      // the passage may be in another language than the UI (glyphs, screen readers; review S7)
+      passageTitle.lang = state.lang;
+      stage.lang = state.lang;
       setText(passageTitle, state.passage?.title ?? '');
       setHidden(passageTitle, !state.passage?.title);
       const idle = r.state === 'idle';

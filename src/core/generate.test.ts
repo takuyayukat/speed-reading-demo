@@ -236,6 +236,21 @@ describe('generatePassage', () => {
       expect(r.continuations).toBe(0);
     });
 
+    it('records the time of a failed continuation (review nit)', async () => {
+      let t = 0;
+      const lm = createMockLM({
+        respond: (_i, options) => {
+          t += 100;
+          return schemaKind(options) === 'passage'
+            ? JSON.stringify({ title: '森', paragraphs: [sentence] })
+            : 'broken';
+        },
+      });
+      const r = await generatePassage(lm, ja, { maxContinuations: 1, retries: 0, now: () => t });
+      expect(r.continuations).toBe(0);
+      expect(r.timings.continuationMs).toBe(100);
+    });
+
     it('does not continue space languages', async () => {
       const lm = createMockLM({
         respond: () => JSON.stringify({ title: 'T', paragraphs: ['Short.'] }),
