@@ -78,13 +78,33 @@ describe('toDisplayUnits (en)', () => {
 
 describe('toDisplayUnits (ja)', () => {
   it('1 word = BudouX phrases (snapshot)', () => {
-    expect(brief(toDisplayUnits(JA, 'ja', { kind: 'words', n: 1 }))).toMatchInlineSnapshot();
+    expect(brief(toDisplayUnits(JA, 'ja', { kind: 'words', n: 1 }))).toMatchInlineSnapshot(`
+      [
+        "私は |1|p0s0",
+        "本を |1|p0s0",
+        "読んでいる。 |2|p0s0",
+        "今日は |1|p0s1",
+        "とても |1|p0s1",
+        "良い |1|p0s1",
+        "天気です。 |2.5|p0s1",
+        "散歩に |1|p1s2",
+        "行こう。 |2.5|p1s2",
+      ]
+    `);
   });
 
   it('N words = N phrases (snapshot)', () => {
     expect(
       toDisplayUnits(JA, 'ja', { kind: 'words', n: 2 }).map((u) => u.text),
-    ).toMatchInlineSnapshot();
+    ).toMatchInlineSnapshot(`
+      [
+        "私は本を",
+        "読んでいる。",
+        "今日はとても",
+        "良い天気です。",
+        "散歩に行こう。",
+      ]
+    `);
   });
 
   it('N chars never splits a phrase', () => {
@@ -94,9 +114,15 @@ describe('toDisplayUnits (ja)', () => {
       // every unit boundary is a phrase boundary
       const phraseEnds = new Set<number>();
       let pos = 0;
-      for (const p of readingUnits(JA, 'ja')) phraseEnds.add((pos += p.length));
+      for (const p of readingUnits(JA, 'ja')) {
+        pos += p.length;
+        phraseEnds.add(pos);
+      }
       pos = 0;
-      for (const u of units) expect(phraseEnds.has((pos += u.text.length))).toBe(true);
+      for (const u of units) {
+        pos += u.text.length;
+        expect(phraseEnds.has(pos)).toBe(true);
+      }
       for (const u of units.slice(0, -1)) {
         // a unit closes as soon as it reaches n characters (or the sentence ends)
         if (!/[。！？]$/u.test(u.text)) expect(u.charCount).toBeGreaterThanOrEqual(n);

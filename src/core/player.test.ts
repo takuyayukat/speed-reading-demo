@@ -145,11 +145,12 @@ describe('createPlayer', () => {
     player.play();
     clock.advance(250);
     player.pause();
+    expect(player.index).toBe(1); // first unit of sentence 1 -> back goes to sentence 0
     player.back();
     expect(player.state).toBe('paused');
-    expect(shown.at(-1)).toEqual([1, 250]);
-    player.back();
     expect(shown.at(-1)).toEqual([0, 250]);
+    player.back();
+    expect(shown).toHaveLength(4);
     clock.advance(1000);
     expect(player.index).toBe(0);
     player.play();
@@ -220,6 +221,26 @@ describe('createPlayer', () => {
     empty.play();
     expect(r.ends).toEqual([0]);
     expect(empty.state).toBe('finished');
+  });
+
+  it('a listener that pauses on a unit keeps that unit’s full time for the resume', () => {
+    const clock = fakeClock();
+    const player = createPlayer(units([0, 0, 1]), EN, clock);
+    const { shown } = record(player, clock);
+    player.on('unit', ({ index }) => {
+      if (index === 1 || index === 0) player.pause();
+    });
+    player.play();
+    expect(player.state).toBe('paused');
+    player.play();
+    clock.advance(200);
+    expect(player.state).toBe('paused');
+    expect(shown.at(-1)).toEqual([1, 200]);
+    player.play();
+    clock.advance(199);
+    expect(player.index).toBe(1);
+    clock.advance(1);
+    expect(player.index).toBe(2);
   });
 
   it('on() returns an unsubscribe function; destroy stops frames', () => {

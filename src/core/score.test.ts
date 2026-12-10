@@ -43,7 +43,13 @@ describe('score', () => {
   });
 
   it('returns 0 instead of Infinity / NaN for no time or no questions', () => {
-    const r = score({ lang: 'en', units: [unit(10, 50)], elapsedMs: 0, answers: [], answerKey: [] });
+    const r = score({
+      lang: 'en',
+      units: [unit(10, 50)],
+      elapsedMs: 0,
+      answers: [],
+      answerKey: [],
+    });
     expect(r).toMatchObject({ measuredSpeed: 0, accuracy: 0, effectiveSpeed: 0, total: 0 });
   });
 
