@@ -14,7 +14,7 @@
     "check": "npm run check:biome && npm run check:types && npm run check:html",
     "check:biome": "biome check --error-on-warnings .",
     "check:types": "tsc --noEmit",
-    "check:html": "node scripts/check-no-html-sinks.mjs src poc build index.html poc/index.html",
+    "check:html": "node scripts/check-no-html-sinks.mjs src build index.html",
     "format": "biome check --write .",
     "test": "vitest run",
     "test:watch": "vitest",

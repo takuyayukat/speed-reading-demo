@@ -13,7 +13,6 @@ const ja = {
   'footer.aiNotice': 'AI の出力は誤りを含むことがあります。',
   'footer.policy': 'Google の生成 AI の禁止用途ポリシーに反する使い方をしないでください:',
   'footer.policyLink': '禁止用途ポリシー',
-  'footer.poc': 'PoC ページ（開発用）',
   'footer.source': 'ソースコード',
 } as const;
 
@@ -30,7 +29,6 @@ const en: Record<AppMessageKey, string> = {
   'footer.aiNotice': 'AI output may contain mistakes.',
   'footer.policy': "Do not use this demo in ways that violate Google's Generative AI policy:",
   'footer.policyLink': 'Prohibited Use Policy',
-  'footer.poc': 'PoC page (for development)',
   'footer.source': 'Source code',
 };
 

@@ -2,9 +2,9 @@
 
 A speed reading trainer that generates passages and comprehension questions with **Chrome built-in AI (Gemini Nano, Prompt API)**. Everything runs in your browser; there is no server.
 
-> Status: in development. The top page shows the environment check (built-in AI support, model download); the practice screens are not available yet. The PoC page is at `/poc/`.
+> Status: in development. The top page shows the environment check (built-in AI support, model download); the practice screens are not available yet.
 
-Chrome 内蔵 AI（Gemini Nano / Prompt API）で文章と理解度問題を作る速読トレーニングのデモです。処理はすべてブラウザ内で行い、サーバーはありません。現在はトップページの環境チェック（対応状況・モデルのダウンロード）と事前検証（PoC）ページのみです。
+Chrome 内蔵 AI（Gemini Nano / Prompt API）で文章と理解度問題を作る速読トレーニングのデモです。処理はすべてブラウザ内で行い、サーバーはありません。現在はトップページの環境チェック（対応状況・モデルのダウンロード）のみです。
 
 ## Requirements / 動作環境
 
@@ -16,7 +16,7 @@ Chrome 内蔵 AI（Gemini Nano / Prompt API）で文章と理解度問題を作�
 
 ```sh
 npm ci
-npm run dev        # http://localhost:5173/speed-reading-demo/ (PoC: /speed-reading-demo/poc/)
+npm run dev        # http://localhost:5173/speed-reading-demo/
 npm run check      # Biome + tsc --noEmit + forbidden HTML sink check
 npm test           # Vitest
 npm run test:e2e   # Playwright against the production build (built-in AI is mocked)
@@ -27,6 +27,8 @@ npm run preview    # serve dist/
 Before the first `npm run test:e2e`, install the browser once: `npx playwright install chromium`.
 
 `src/shared/` is shared with the language learning demo by copying; see [`src/shared/SOURCE.md`](src/shared/SOURCE.md).
+
+The feasibility-check (PoC) page lived in `poc/` until the tag `poc-final`; its results are documented separately. / 事前検証（PoC）ページはタグ `poc-final` まで `poc/` にありました。結果は別途まとめています。
 
 Node.js 26 LTS is used in CI and recommended locally.
 

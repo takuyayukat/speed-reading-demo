@@ -4,11 +4,11 @@
 
 ## このディレクトリの記録
 
-| 項目             | 値                                                                                  |
-| ---------------- | ----------------------------------------------------------------------------------- |
-| 元リポジトリ     | `speed-reading-demo`（このリポジトリが元）                                          |
-| 作成             | 2026-12-09（P1-a。PoC の `poc/lib/` から移動 + 追加）                               |
-| コピー先での記録 | コピー先の `src/shared/SOURCE.md` の「コピー元」表に、元のコミット SHA と日付を書く |
+| 項目             | 値                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| 元リポジトリ     | `speed-reading-demo`（このリポジトリが元）                                           |
+| 作成             | 2026-12-09（P1-a。PoC の `poc/lib/` から移動 + 追加。PoC はタグ `poc-final` に残る） |
+| コピー先での記録 | コピー先の `src/shared/SOURCE.md` の「コピー元」表に、元のコミット SHA と日付を書く  |
 
 ## 中身
 
@@ -34,7 +34,7 @@
 
 - テストは各ファイルの隣の `*.test.ts`（一緒にコピーする）
 - **デモ固有の処理は書かない**（デモ固有は `src/core/` や `src/app/`）。例: 速読の根拠照合は `src/core/verify.ts`、BudouX による読む単位は `src/core/segment.ts`
-- **実行時の npm 依存は 0**。型だけ `@types/dom-chromium-ai`（devDependencies）を使う。`boundary.test.ts` が `src/shared/` の外（npm パッケージ・`src/core/`・`src/app/`・`poc/`）の import を検出して失敗させる
+- **実行時の npm 依存は 0**。型だけ `@types/dom-chromium-ai`（devDependencies）を使う。`boundary.test.ts` が `src/shared/` の外（npm パッケージ・`src/core/`・`src/app/`）の import を検出して失敗させる
 - 音声系の確認（`audioInput` / `speechRecognition` / `speechSynthesis`）は `checkEnvironment` と `EnvController` の `checkOptions` で取得できる。パネルへの音声行の表示は語学デモ（P2）で追加する
 
 ## 語学デモへコピーする際の手順

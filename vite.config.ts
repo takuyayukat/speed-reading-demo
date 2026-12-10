@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 // Explicit .ts extension: required by Vite's native config loader (planned default).
@@ -22,12 +21,6 @@ export default defineConfig(({ mode }) => {
       target: 'es2022',
       // The polyfill is unnecessary for Chrome and would add inline script handling.
       modulePreload: { polyfill: false },
-      rolldownOptions: {
-        input: {
-          main: fileURLToPath(new URL('./index.html', import.meta.url)),
-          poc: fileURLToPath(new URL('./poc/index.html', import.meta.url)),
-        },
-      },
     },
     test: {
       include: ['**/*.test.ts'],

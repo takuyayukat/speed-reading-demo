@@ -96,8 +96,6 @@ function renderPage(): void {
       t('footer.version', { version: __APP_VERSION__ }),
       ' · ',
       h('a', { href: SOURCE_URL, rel: 'noopener', target: '_blank', text: t('footer.source') }),
-      ' · ',
-      h('a', { href: `${import.meta.env.BASE_URL}poc/`, text: t('footer.poc') }),
     ),
   );
 
