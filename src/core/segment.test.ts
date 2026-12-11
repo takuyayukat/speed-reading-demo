@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { type DisplayUnit, MAX_UNIT_GRAPHEMES, readingUnits, toDisplayUnits } from './segment';
+import {
+  type DisplayUnit,
+  MAX_UNIT_GRAPHEMES,
+  readingUnits,
+  toDisplayUnits,
+  toLineUnits,
+} from './segment';
 
 const graphemes = (s: string): number => [...new Intl.Segmenter('und').segment(s)].length;
 const brief = (units: DisplayUnit[]) =>
@@ -182,6 +188,46 @@ describe('toDisplayUnits (other languages)', () => {
     expect(() => toDisplayUnits(EN, 'en', { kind: 'line' })).toThrow(/layout/u);
     expect(() => toDisplayUnits(EN, 'en', { kind: 'words', n: 0 })).toThrow(RangeError);
     expect(() => toDisplayUnits(EN, 'en', { kind: 'chars', n: 1.5 })).toThrow(RangeError);
+  });
+});
+
+describe('toLineUnits', () => {
+  it('joins the words of each rendered line (starts = first word index of each line)', () => {
+    const words = toDisplayUnits(EN, 'en', { kind: 'words', n: 1 });
+    // "The quick brown | fox jumps. It was | extraordinary, really! | Next paragraph here."
+    const lines = toLineUnits(words, [0, 3, 7, 9], 'en');
+    expect(lines.map((l) => l.text)).toEqual([
+      'The quick brown',
+      'fox jumps. It was',
+      'extraordinary, really!',
+      'Next paragraph here.',
+    ]);
+    expect(lines.map((l) => l.lineIndex)).toEqual([0, 1, 2, 3]);
+    expect(lines.map((l) => l.wordCount)).toEqual([3, 4, 2, 3]);
+    expect(lines.map((l) => l.charCount)).toEqual([13, 13, 19, 17]);
+    // the pause of the line's last word; sentence / paragraph of its first word
+    expect(lines.map((l) => l.pauseFactor)).toEqual([1, 1, 2.5, 2.5]);
+    expect(lines.map((l) => l.sentenceIndex)).toEqual([0, 0, 1, 2]);
+    expect(lines.map((l) => l.paragraphIndex)).toEqual([0, 0, 0, 1]);
+    // the amount read stays the same
+    const sum = (list: DisplayUnit[]) => list.reduce((s, u) => s + u.wordCount, 0);
+    expect(sum(lines)).toBe(sum(words));
+  });
+
+  it('joins without spaces for no-space languages and ignores invalid starts', () => {
+    const words = toDisplayUnits('私は本を読んでいる。', 'ja', { kind: 'words', n: 1 });
+    expect(toLineUnits(words, [2, 0, 0, 99, -1], 'ja').map((l) => l.text)).toEqual([
+      words
+        .slice(0, 2)
+        .map((w) => w.text)
+        .join(''),
+      words
+        .slice(2)
+        .map((w) => w.text)
+        .join(''),
+    ]);
+    expect(toLineUnits(words, [], 'ja').map((l) => l.text)).toEqual(['私は本を読んでいる。']);
+    expect(toLineUnits([], [0], 'ja')).toEqual([]);
   });
 });
 

@@ -13,8 +13,12 @@ import type { KeyValueStore } from '../shared/ai/languages';
 
 export const SETTINGS_KEY = 'sr:settings';
 
-/** Display units of P1-b ("1 line" is P1-c). "1 word" is { kind: 'words', n: 1 }. */
-export type UnitKind = 'words' | 'chars';
+/**
+ * Display units (§4.1). "1 word" is { kind: 'words', n: 1 }; "1 line" ({ kind: 'line', n: 1 })
+ * needs the rendered layout, so it is available in place only.
+ */
+export type UnitKind = 'words' | 'chars' | 'line';
+export const UNIT_KINDS: readonly UnitKind[] = ['words', 'chars', 'line'];
 export interface UnitSetting {
   kind: UnitKind;
   n: number;
@@ -24,7 +28,18 @@ export interface UnitSetting {
 export const UNIT_N: Readonly<Record<UnitKind, { min: number; max: number; default: number }>> = {
   words: { min: 1, max: 5, default: 1 },
   chars: { min: 1, max: 30, default: 8 },
+  line: { min: 1, max: 1, default: 1 },
 };
+
+/**
+ * Placement (§4.3, user decision 2026-12-11): in place (the passage laid out, the current unit
+ * emphasized; default) or centered (RSVP). Random is P1-c.
+ */
+export type Placement = 'inplace' | 'center';
+export const PLACEMENTS: readonly Placement[] = ['inplace', 'center'];
+/** The text around the current unit in place: dimmed (default) or invisible (layout kept). */
+export type Surround = 'dim' | 'hidden';
+export const SURROUNDS: readonly Surround[] = ['dim', 'hidden'];
 
 export interface Settings {
   /** text language; null until resolved from the supported languages */
@@ -33,6 +48,9 @@ export interface Settings {
   length: LengthKey;
   difficulty: Difficulty;
   unit: UnitSetting;
+  placement: Placement;
+  /** in place only */
+  surround: Surround;
   /** remembered separately for WPM and CPM languages */
   speed: Record<SpeedUnit, number>;
   /** generate the questions before reading (design §2; default: read while generating) */
@@ -45,6 +63,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze<Settings>({
   length: 'short',
   difficulty: 'intermediate',
   unit: { kind: 'words', n: UNIT_N.words.default },
+  placement: 'inplace',
+  surround: 'dim',
   speed: { ...DEFAULT_SPEED },
   generateAllFirst: false,
 });
@@ -67,27 +87,41 @@ export function clampUnitN(kind: UnitKind, n: unknown): number {
   return clampInt(n, r.min, r.max, r.default);
 }
 
-/** Valid settings from any value (each invalid field falls back to its default). */
+/** Settings whose fields fit together: "1 line" needs the in-place layout (else one word). */
+export function normalizeSettings(s: Settings): Settings {
+  const unit =
+    s.unit.kind === 'line' && s.placement !== 'inplace'
+      ? { ...DEFAULT_SETTINGS.unit }
+      : { kind: s.unit.kind, n: clampUnitN(s.unit.kind, s.unit.n) };
+  return { ...s, unit };
+}
+
+/**
+ * Valid settings from any value (each invalid field falls back to its default). Settings saved
+ * before the placement existed get the in-place default.
+ */
 export function parseSettings(raw: unknown): Settings {
   const d = DEFAULT_SETTINGS;
   if (!isObj(raw)) return structuredClone({ ...d });
   const unitRaw = isObj(raw.unit) ? raw.unit : {};
-  const kind = oneOf<UnitKind>(['words', 'chars'], unitRaw.kind, d.unit.kind);
+  const kind = oneOf<UnitKind>(UNIT_KINDS, unitRaw.kind, d.unit.kind);
   const unit = unitRaw.kind === kind ? { kind, n: clampUnitN(kind, unitRaw.n) } : { ...d.unit };
   const speedRaw = isObj(raw.speed) ? raw.speed : {};
   const speed = {
     wpm: clampInt(speedRaw.wpm, MIN_SPEED.wpm, MAX_SPEED.wpm, d.speed.wpm),
     cpm: clampInt(speedRaw.cpm, MIN_SPEED.cpm, MAX_SPEED.cpm, d.speed.cpm),
   };
-  return {
+  return normalizeSettings({
     lang: typeof raw.lang === 'string' && raw.lang.length > 0 ? raw.lang : null,
     category: oneOf(CATEGORIES, raw.category, d.category),
     length: oneOf(LENGTHS, raw.length, d.length),
     difficulty: oneOf(DIFFICULTIES, raw.difficulty, d.difficulty),
     unit,
+    placement: oneOf(PLACEMENTS, raw.placement, d.placement),
+    surround: oneOf(SURROUNDS, raw.surround, d.surround),
     speed,
     generateAllFirst: typeof raw.generateAllFirst === 'boolean' ? raw.generateAllFirst : false,
-  };
+  });
 }
 
 export function loadSettings(store: KeyValueStore | undefined): Settings {

@@ -202,6 +202,48 @@ input[type="number"] {
   white-space: pre;
 }
 
+/* in place (§4.3, 2026-12-11): the current unit in the normal text colour, the rest dimmed or
+   invisible (layout kept), read and unread alike. No background band. */
+.inplace-stage {
+  margin: 1rem 0 0.5rem;
+}
+
+.inplace-stage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.inplace {
+  --inplace-dim: 0.25;
+  max-width: 40em;
+  font-size: 1.3rem;
+  line-height: 1.9;
+}
+
+.inplace p {
+  margin: 0 0 1em;
+}
+
+.inplace.surround-dim .iu {
+  opacity: var(--inplace-dim);
+}
+
+.inplace.surround-hidden .iu {
+  opacity: 0;
+}
+
+.inplace .iu.current {
+  opacity: 1;
+}
+
+/* the controls stay on screen while the passage scrolls */
+.inplace-player .read-controls {
+  position: sticky;
+  bottom: 0;
+  padding-bottom: 0.25rem;
+  background: var(--bg);
+}
+
 .read-state {
   min-height: 1.6em;
   margin: 0;

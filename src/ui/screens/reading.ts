@@ -1,9 +1,11 @@
 // Reading screen (design-speed-reading.md §4.3, design.md §7): flashing-text warning before the
-// start, centered RSVP display, Space / ← / ↑↓ and the same operations as buttons.
+// start, the in-place (default) or centered RSVP display, Space / ← / ↑↓ and the same
+// operations as buttons.
 import type { TrainerState } from '../../app/trainer';
 import { h } from '../../shared/ui/dom';
 import { progressBar, setProgress } from '../../shared/ui/progress';
 import { createCenterPlacement } from '../placement/center';
+import { createInPlacePlacement } from '../placement/inplace';
 import {
   button,
   fictionNotice,
@@ -38,13 +40,15 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
     h('div', { class: 'actions' }, start),
   );
 
-  const placement = createCenterPlacement();
+  const center = createCenterPlacement();
+  const inplace = createInPlacePlacement();
   // the text changes several times a second: not a live region (screen readers would flood)
-  const stage = h(
-    'div',
-    { class: 'rsvp', tabindex: '-1', role: 'group', 'aria-label': t('read.display') },
-    placement.element,
-  );
+  const stage = h('div', {
+    class: 'read-stage',
+    tabindex: '-1',
+    role: 'group',
+    'aria-label': t('read.display'),
+  });
   const stateText = h('p', { class: 'read-state', role: 'status' });
   const bar = progressBar(t('read.position'));
   const toggle = button(t('read.pause'), () => trainer.togglePause(), {
@@ -81,10 +85,32 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
     h('div', { class: 'actions secondary' }, quit),
   );
 
+  /** "1 line" units: the lines of the in-place layout as it is laid out now */
+  function measureLines(): void {
+    const r = trainer.state.reading;
+    if (r.placement === 'inplace' && r.lineUnits) trainer.setLines(inplace.measureLines());
+  }
+
   function begin(): void {
+    // the layout needs the player shown to be measured
+    setHidden(player, false);
+    measureLines();
     trainer.play();
     stage.focus();
   }
+
+  // re-measure the lines when the width changes (§4.3)
+  let width = -1;
+  const resize =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          const w = entries.at(-1)?.contentRect.width ?? 0;
+          if (w === width) return;
+          width = w;
+          if (trainer.state.reading.state !== 'idle') measureLines();
+        })
+      : null;
+  resize?.observe(inplace.element);
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (trainer.state.screen !== 'reading' || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -124,7 +150,7 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('keyup', onKeyUp);
 
-  let shown = -1;
+  let shown = '';
   let wasIdle = true;
 
   return {
@@ -136,19 +162,39 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
       stage.lang = state.lang;
       setText(passageTitle, state.passage?.title ?? '');
       setHidden(passageTitle, !state.passage?.title);
+      const isCenter = r.placement === 'center';
+      const el = isCenter ? center.element : inplace.element;
+      if (stage.firstChild !== el) stage.replaceChildren(el);
+      stage.classList.toggle('rsvp', isCenter);
+      stage.classList.toggle('inplace-stage', !isCenter);
+      player.classList.toggle('inplace-player', !isCenter);
+      if (!isCenter) {
+        inplace.render(r.layout, state.lang);
+        inplace.setSurround(r.surround);
+      }
       const idle = r.state === 'idle';
       setHidden(intro, !idle);
       setHidden(player, idle);
       if (idle !== wasIdle) {
         wasIdle = idle;
         if (idle) {
-          shown = -1;
-          placement.clear();
+          shown = '';
+          center.clear();
+          inplace.clear();
         }
       }
-      if (r.unit && r.index !== shown) {
-        shown = r.index;
-        placement.show(r.unit.text, r.focusLetter);
+      if (isCenter && r.unit) {
+        const key = String(r.index);
+        if (key !== shown) {
+          shown = key;
+          center.show(r.unit.text, r.focusLetter);
+        }
+      } else if (!isCenter && r.range) {
+        const key = r.range.join(':');
+        if (key !== shown) {
+          shown = key;
+          inplace.show(r.range[0], r.range[1]);
+        }
       }
       const paused = r.state === 'paused';
       stage.classList.toggle('paused', paused);
@@ -164,6 +210,7 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
     destroy() {
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
+      resize?.disconnect();
     },
   };
 }

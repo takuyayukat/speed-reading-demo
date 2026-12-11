@@ -2,7 +2,7 @@
 // to the "unit" event. Each unit has an absolute deadline (sum of durations), checked on every
 // animation frame, so frame or timer delays never accumulate.
 import type { DisplayUnit } from './segment';
-import { clampSpeed, durationOf } from './timing';
+import { clampSpeed, durationOf, pauseScale } from './timing';
 
 /** requestAnimationFrame-like clock; inject a fake one in tests. */
 export interface FrameClock {
@@ -52,6 +52,12 @@ export interface Player {
   /** To the start of the current sentence; at its first unit, to the previous sentence. */
   back(): void;
   setSpeed(speed: number): void;
+  /**
+   * Replaces the units (e.g. "1 line" units laid out again after a resize) and moves to `index`
+   * (clamped). Playing or paused: that unit is shown and gets its full time from now; the
+   * reading time so far is kept. Idle: only the start position changes.
+   */
+  setUnits(units: readonly DisplayUnit[], index: number): void;
   /** +1: speed x 1.1, -1: speed x 0.9 (rounded, clamped). */
   adjustSpeed(direction: 1 | -1): void;
   /** Playing time so far, without pauses. */
@@ -66,11 +72,14 @@ export interface Player {
 }
 
 export function createPlayer(
-  units: readonly DisplayUnit[],
+  initialUnits: readonly DisplayUnit[],
   timing: Timing,
   clock: FrameClock = rafClock,
 ): Player {
   const { lang } = timing;
+  let units = initialUnits;
+  // the whole passage takes its amount / speed; the pauses only shift time between units (§4.2)
+  let scale = pauseScale(units, lang);
   let speed = clampSpeed(timing.speed, lang);
   let state: PlayerState = 'idle';
   let index = 0;
@@ -90,7 +99,7 @@ export function createPlayer(
 
   const durationAt = (i: number): number => {
     const u = units[i];
-    return u ? durationOf(u, speed, lang) : 0;
+    return u ? durationOf(u, speed, lang, scale) : 0;
   };
 
   /** Reads the state without TypeScript narrowing (listeners can change it during emit). */
@@ -196,6 +205,18 @@ export function createPlayer(
     jumpTo(prev >= 0 ? prev : start);
   }
 
+  function setUnits(next: readonly DisplayUnit[], at: number): void {
+    if (state === 'finished') return;
+    units = next;
+    scale = pauseScale(units, lang);
+    const i = Math.max(0, Math.min(units.length - 1, Math.trunc(at)));
+    if (state === 'idle') {
+      index = i;
+      return;
+    }
+    jumpTo(i);
+  }
+
   function setSpeed(next: number): void {
     const clamped = clampSpeed(next, lang);
     if (clamped === speed) return;
@@ -225,6 +246,7 @@ export function createPlayer(
     toggle: () => (state === 'playing' ? pause() : play()),
     back,
     setSpeed,
+    setUnits,
     adjustSpeed: (direction) => setSpeed(Math.round(speed * (1 + direction * SPEED_STEP))),
     elapsedMs: () => (state === 'playing' ? elapsed + clock.now() - activeSince : elapsed),
     skippedUnits: () => skipped,

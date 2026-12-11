@@ -180,12 +180,17 @@ async function withFakeLM(page: Page, opts: Partial<FakeOptions> = {}): Promise<
 
 const START = new Date('2026-12-10T09:00:00Z');
 
-async function startExercise(page: Page, url = './'): Promise<void> {
+async function startExercise(
+  page: Page,
+  url = './',
+  choose: (page: Page) => Promise<void> = async () => {},
+): Promise<void> {
   await page.clock.install({ time: START });
   await page.goto(url);
   await expect(page.getByRole('heading', { name: '練習の設定' })).toBeVisible();
   await page.getByLabel('文章の言語').selectOption({ label: '英語' });
   await page.getByLabel('長さ').selectOption({ label: '短い' });
+  await choose(page);
   await page.getByRole('button', { name: '文章を作って始める' }).click();
   await expect(page.getByRole('heading', { name: '読む' })).toBeVisible();
 }
@@ -206,10 +211,136 @@ async function answerAllCorrectly(page: Page): Promise<void> {
   }
 }
 
-test('settings -> generation -> RSVP -> answers -> result (?debug)', async ({ page, context }) => {
+const centered = async (page: Page): Promise<void> => {
+  await page.getByLabel('配置').selectOption({ label: '中央（1 か所で切り替え）' });
+};
+
+/** Opacity of each unit span of the in-place display, and the text of the current ones. */
+async function inPlaceState(page: Page) {
+  return page.locator('.inplace .iu').evaluateAll((spans) => ({
+    current: spans.filter((s) => s.classList.contains('current')).map((s) => s.textContent),
+    opacities: spans.map((s) => Number(getComputedStyle(s).opacity)),
+    currentOpacity: spans
+      .filter((s) => s.classList.contains('current'))
+      .map((s) => Number(getComputedStyle(s).opacity)),
+    background: spans
+      .filter((s) => s.classList.contains('current'))
+      .map((s) => getComputedStyle(s).backgroundColor),
+  }));
+}
+
+test('in place (default): settings -> generation -> reading -> answers -> result', async ({
+  page,
+}) => {
+  await withFakeLM(page);
+  await startExercise(page);
+  const reading = page.locator('.screen-reading');
+  await page.clock.pauseAt(new Date(START.getTime() + 120_000));
+  await page.getByRole('button', { name: '読み始める' }).click();
+
+  // the whole passage is laid out as paragraphs, one span per word, marked with its language
+  const stage = reading.locator('.inplace-stage');
+  await expect(stage).toBeFocused();
+  await expect(stage).toHaveAttribute('lang', 'en');
+  await expect(stage.locator('p')).toHaveCount(2);
+  await expect(stage.locator('p')).toHaveText(PASSAGE.paragraphs);
+  await expect(reading.locator('.rsvp')).toHaveCount(0);
+
+  // the current word is in the normal colour without a background band; the rest is dimmed
+  let s = await inPlaceState(page);
+  expect(s.current).toEqual(['Mira']);
+  expect(s.currentOpacity).toEqual([1]);
+  expect(s.background).toEqual(['rgba(0, 0, 0, 0)']);
+  expect(s.opacities.filter((o) => o === 1)).toHaveLength(1);
+  expect(s.opacities.filter((o) => Math.abs(o - 0.25) < 0.01)).toHaveLength(s.opacities.length - 1);
+
+  // it moves through the passage in place: the second word, at its place in the text (page
+  // coordinates: the page may be scrolling to keep the line at 1/3 of the window)
+  const place = () =>
+    stage.locator('.iu.current').evaluate((el: HTMLElement) => ({
+      top: el.offsetTop,
+      left: el.offsetLeft,
+      right: el.offsetLeft + el.offsetWidth,
+    }));
+  const first = await place();
+  await page.clock.runFor(300);
+  s = await inPlaceState(page);
+  expect(s.current).toEqual(['opened']);
+  const second = await place();
+  expect(second.top).toBe(first.top);
+  expect(second.left).toBeGreaterThan(first.right);
+  const word = stage.locator('.iu').nth(1);
+  await expect(word).toHaveText('opened');
+  await expect(word).toHaveClass(/current/);
+
+  // the controls work the same way
+  await page.keyboard.press('Space');
+  await expect(reading.locator('.read-state')).toHaveText('一時停止中');
+  await page.clock.runFor(2000);
+  expect((await inPlaceState(page)).current).toEqual(['opened']);
+  await page.keyboard.press('ArrowUp');
+  await expect(reading.locator('.read-speed')).toHaveText('速度: 275 語/分');
+  await page.keyboard.press('Space');
+
+  await page.clock.runFor(60_000);
+  await expect(page.getByRole('heading', { name: '問題' })).toBeVisible();
+  await answerAllCorrectly(page);
+  await page.getByRole('button', { name: '採点する' }).click();
+  await expect(page.locator('.result-summary')).toContainText('100%（5 / 5 問）');
+});
+
+test('in place: invisible surroundings and 1-line units', async ({ page }) => {
+  await withFakeLM(page);
+  await page.setViewportSize({ width: 520, height: 700 });
+  await startExercise(page, './', async (p) => {
+    await p.getByLabel('周りの文字').selectOption({ label: '見えない' });
+    await p.getByLabel('表示単位').selectOption({ label: '1 行（元の位置のみ）' });
+    await expect(p.getByLabel('一度に表示する数（N）')).toBeDisabled();
+  });
+  await page.clock.pauseAt(new Date(START.getTime() + 120_000));
+  await page.getByRole('button', { name: '読み始める' }).click();
+
+  const stage = page.locator('.inplace-stage');
+  const s = await inPlaceState(page);
+  // the first rendered line: several words, all on the same y; the rest is invisible
+  expect(s.current.length).toBeGreaterThan(1);
+  expect(s.currentOpacity.every((o) => o === 1)).toBe(true);
+  expect(s.opacities.filter((o) => o === 0)).toHaveLength(s.opacities.length - s.current.length);
+  const tops = await stage
+    .locator('.iu')
+    .evaluateAll((spans) => spans.map((sp) => Math.round(sp.getBoundingClientRect().top)));
+  const lineTop = tops[0];
+  expect(tops.slice(0, s.current.length).every((t) => t === lineTop)).toBe(true);
+  expect(tops[s.current.length]).toBeGreaterThan(lineTop ?? 0);
+
+  // a wider window: the lines are measured again and the reading goes on
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await expect
+    .poll(async () => (await inPlaceState(page)).current.length)
+    .toBeGreaterThan(s.current.length);
+  await page.clock.runFor(60_000);
+  await expect(page.getByRole('heading', { name: '問題' })).toBeVisible();
+});
+
+test('the "1 line" unit is only offered in place; centered falls back to one word', async ({
+  page,
+}) => {
+  await withFakeLM(page);
+  await page.goto('./');
+  await page.getByLabel('表示単位').selectOption({ label: '1 行（元の位置のみ）' });
+  await centered(page);
+  await expect(page.getByLabel('表示単位')).toHaveValue('words');
+  await expect(page.getByLabel('周りの文字')).toBeDisabled();
+  await expect(page.getByLabel('表示単位').locator('option[value="line"]')).toBeDisabled();
+});
+
+test('centered (RSVP): settings -> generation -> RSVP -> answers -> result (?debug)', async ({
+  page,
+  context,
+}) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await withFakeLM(page);
-  await startExercise(page, './?debug');
+  await startExercise(page, './?debug', centered);
 
   // before reading: the fictional-text notice, the flashing-text warning and the start button
   const reading = page.locator('.screen-reading');

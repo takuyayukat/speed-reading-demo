@@ -40,11 +40,32 @@ export function unitAmount(units: readonly CountedUnit[], lang: string): number 
   return units.reduce((sum, unit) => sum + amountOf(unit, u), 0);
 }
 
+/** Amount used for timing: a unit without any word / character counts as one. */
+const timedAmountOf = (unit: CountedUnit, u: SpeedUnit): number => Math.max(1, amountOf(unit, u));
+
 /**
- * ms to show a unit: (words or characters) / speed x pauseFactor. A unit without any word or
- * character (punctuation only, e.g. a lone dash) is shown as long as one word / character.
+ * Scale of the pause factors so the whole passage takes its amount / the set speed (§4.2, user
+ * decision 2026-12-11): Σamount / Σ(amount x pauseFactor). The pauses keep their ratio but no
+ * longer add time (they lowered the measured speed: ja 1572 → 767 CPM, en 1000 → 727 WPM).
  */
-export function durationOf(unit: TimedUnit, speed: number, lang: string): number {
-  const amount = Math.max(1, amountOf(unit, speedUnitOf(lang)));
-  return ((amount * 60000) / clampSpeed(speed, lang)) * unit.pauseFactor;
+export function pauseScale(units: readonly TimedUnit[], lang: string): number {
+  const u = speedUnitOf(lang);
+  let amount = 0;
+  let weighted = 0;
+  for (const unit of units) {
+    const a = timedAmountOf(unit, u);
+    amount += a;
+    weighted += a * unit.pauseFactor;
+  }
+  return amount > 0 && weighted > 0 ? amount / weighted : 1;
+}
+
+/**
+ * ms to show a unit: (words or characters) / speed x pauseFactor x scale (pauseScale of all the
+ * units; 1 = pauses add time). A unit without any word or character (punctuation only, e.g. a
+ * lone dash) is shown as long as one word / character.
+ */
+export function durationOf(unit: TimedUnit, speed: number, lang: string, scale = 1): number {
+  const amount = timedAmountOf(unit, speedUnitOf(lang));
+  return ((amount * 60000) / clampSpeed(speed, lang)) * unit.pauseFactor * scale;
 }

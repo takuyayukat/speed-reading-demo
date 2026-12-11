@@ -19,13 +19,28 @@ import {
 } from '../core/pipeline';
 import { createPlayer, type FrameClock, type Player, type PlayerState } from '../core/player';
 import { type ScoreResult, score } from '../core/score';
-import { type DisplayUnit, toDisplayUnits } from '../core/segment';
+import {
+  type DisplayUnit,
+  toDisplayUnits,
+  toLineUnits,
+  type UnitSpec,
+  validLineStarts,
+} from '../core/segment';
 import { clampSpeed, type SpeedUnit, speedUnitOf } from '../core/timing';
 import type { KeyValueStore } from '../shared/ai/languages';
 import type { LMStatic } from '../shared/ai/lm';
 import { countUnits } from '../shared/text/segment';
 import { errorInfo } from '../shared/util';
-import { clampUnitN, loadSettings, resolveLang, type Settings, saveSettings } from './settings';
+import {
+  clampUnitN,
+  loadSettings,
+  normalizeSettings,
+  type Placement,
+  resolveLang,
+  type Settings,
+  type Surround,
+  saveSettings,
+} from './settings';
 
 export type ScreenName = 'settings' | 'generating' | 'reading' | 'questions' | 'result';
 export type GenerationStep = 'passage' | 'questions' | 'verify';
@@ -70,6 +85,18 @@ export interface TrainerState {
     elapsedMs: number | null;
     /** centered display with a focus letter (space-separated language, one word at a time) */
     focusLetter: boolean;
+    /** placement and surroundings of the current exercise (§4.3) */
+    placement: Placement;
+    surround: Surround;
+    /**
+     * What the in-place placement lays out, one span each: the display units, or for "1 line"
+     * the words (the lines come from that layout, see setLines).
+     */
+    layout: DisplayUnit[];
+    /** "1 line" units: playing needs setLines first */
+    lineUnits: boolean;
+    /** spans [start, end) of `layout` that make the current unit; null before playing */
+    range: [number, number] | null;
   };
   questions: {
     status: QuestionsStatus;
@@ -133,6 +160,12 @@ export interface Trainer {
   start(): void;
   /** the cancel button while generating: abort everything, back to the settings */
   cancel(): void;
+  /**
+   * "1 line" units: the index in reading.layout of the first word of each rendered line (from
+   * the in-place layout; again after a resize). While reading, the line that holds the first
+   * word of the current one is shown next.
+   */
+  setLines(starts: readonly number[]): void;
   play(): void;
   pause(): void;
   togglePause(): void;
@@ -210,6 +243,11 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       speedUnit: speedUnitOf(lang0),
       elapsedMs: null,
       focusLetter: false,
+      placement: settings.placement,
+      surround: settings.surround,
+      layout: [],
+      lineUnits: false,
+      range: null,
     },
     questions: freshQuestions(),
     result: null,
@@ -222,6 +260,8 @@ export function createTrainer(deps: TrainerDeps): Trainer {
   let ctrl: AbortController | null = null;
   let exercise: Exercise | null = null;
   let units: DisplayUnit[] = [];
+  /** "1 line": first layout index of each line; null until the layout was measured */
+  let lineStarts: number[] | null = null;
   let player: Player | null = null;
   let questionsToken = 0;
   let requested = 0;
@@ -253,25 +293,36 @@ export function createTrainer(deps: TrainerDeps): Trainer {
     stopPlayer();
   }
 
+  /** layout spans of unit i */
+  function rangeOf(i: number): [number, number] {
+    if (!lineStarts) return [i, i + 1];
+    return [lineStarts[i] ?? 0, lineStarts[i + 1] ?? state.reading.layout.length];
+  }
+
   function newPlayer(): void {
     stopPlayer();
     const lang = state.lang;
-    const unit = state.settings.speed[speedUnitOf(lang)];
-    const p = createPlayer(units, { lang, speed: unit }, deps.clock);
-    player = p;
+    const speed = clampSpeed(state.settings.speed[speedUnitOf(lang)], lang);
+    const r = state.reading;
     state.reading = {
+      ...r,
       state: 'idle',
       index: 0,
       total: units.length,
       unit: null,
-      speed: p.speed,
+      speed,
       speedUnit: speedUnitOf(lang),
       elapsedMs: null,
-      focusLetter: state.reading.focusLetter,
+      range: null,
     };
+    // "1 line" waits for the layout (setLines)
+    if (r.lineUnits && lineStarts === null) return;
+    const p = createPlayer(units, { lang, speed }, deps.clock);
+    player = p;
     p.on('unit', ({ unit: u, index }) => {
       state.reading.unit = u;
       state.reading.index = index;
+      state.reading.range = rangeOf(index);
       emit();
     });
     p.on('state', ({ state: s }) => {
@@ -376,10 +427,17 @@ export function createTrainer(deps: TrainerDeps): Trainer {
     state.result = null;
     state.reread = false;
     units = [];
+    lineStarts = null;
     runLength = s.length;
     state.generation = freshGeneration(s.generateAllFirst);
+    const center = s.placement === 'center';
+    state.reading.placement = s.placement;
+    state.reading.surround = s.surround;
+    state.reading.lineUnits = !center && s.unit.kind === 'line';
+    state.reading.layout = [];
+    state.reading.range = null;
     state.reading.focusLetter =
-      s.unit.kind === 'words' && s.unit.n === 1 && speedUnitOf(lang) === 'wpm';
+      center && s.unit.kind === 'words' && s.unit.n === 1 && speedUnitOf(lang) === 'wpm';
     state.reading.speedUnit = speedUnitOf(lang);
     state.reading.speed = clampSpeed(s.speed[speedUnitOf(lang)], lang);
     const ex = createExercise(
@@ -404,10 +462,13 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       (passage) => {
         if (myRun !== run) return;
         state.passage = passage;
-        units = toDisplayUnits(passage.paragraphs, lang, {
-          kind: s.unit.kind,
-          n: clampUnitN(s.unit.kind, s.unit.n),
-        });
+        // "1 line": the words are laid out; the lines come from the layout (setLines)
+        const spec: UnitSpec =
+          state.reading.lineUnits || s.unit.kind === 'line'
+            ? { kind: 'words', n: 1 }
+            : { kind: s.unit.kind, n: clampUnitN(s.unit.kind, s.unit.n) };
+        state.reading.layout = toDisplayUnits(passage.paragraphs, lang, spec);
+        units = state.reading.lineUnits ? [] : state.reading.layout;
         newPlayer();
         // "generate everything first" already knows the questions failed: ask before reading
         // (review S4); reading starts once recreated questions are ready (trackQuestions)
@@ -444,12 +505,11 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       if (patch.lang !== undefined && !state.languages?.includes(patch.lang ?? '')) {
         next.lang = state.settings.lang;
       }
-      next.unit = { kind: next.unit.kind, n: clampUnitN(next.unit.kind, next.unit.n) };
       next.speed = {
         wpm: clampSpeed(next.speed.wpm, 'en'),
         cpm: clampSpeed(next.speed.cpm, 'ja'),
       };
-      state.settings = next;
+      state.settings = normalizeSettings(next);
       resolveSettingsLang();
       persist();
       emit();
@@ -460,6 +520,28 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       abortRun('cancelled by user');
       state.screen = 'settings';
       state.notice = { kind: 'aborted' };
+      emit();
+    },
+    setLines(starts) {
+      const r = state.reading;
+      if (!r.lineUnits || state.screen !== 'reading' || r.state === 'finished') return;
+      const next = validLineStarts(starts, r.layout.length);
+      if (lineStarts && next.join() === lineStarts.join()) return;
+      // the line that holds the first word of the current line
+      const first = r.range?.[0] ?? 0;
+      const at = Math.max(
+        0,
+        next.findLastIndex((s) => s <= first),
+      );
+      lineStarts = next;
+      units = toLineUnits(r.layout, next, state.lang);
+      if (!player || player.state === 'idle') {
+        newPlayer();
+        emit();
+        return;
+      }
+      r.total = units.length;
+      player.setUnits(units, at);
       emit();
     },
     play() {

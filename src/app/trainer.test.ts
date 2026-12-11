@@ -508,3 +508,96 @@ describe('trainer: reading again (review nit)', () => {
     expect(trainer.state.reread).toBe(false);
   });
 });
+
+describe('trainer: speed matches the setting (§4.2, 2026-12-11)', () => {
+  it('the measured speed is the set speed when read without pauses', async () => {
+    const { trainer, clock } = setup({}, { lang: 'en', speed: { wpm: 1000, cpm: 1572 } });
+    trainer.start();
+    await flush();
+    trainer.play();
+    clock.run(60_000);
+    await flush(40);
+    trainer.state.questions.list.forEach((q, i) => {
+      trainer.answer(i, q.answerIndex);
+    });
+    trainer.submit();
+    const measured = trainer.state.result?.measuredSpeed ?? 0;
+    // 16 ms frames: the last unit ends up to one frame late
+    expect(Math.abs(measured - 1000) / 1000).toBeLessThan(0.03);
+  });
+});
+
+describe('trainer: placement (§4.3, 2026-12-11)', () => {
+  it('in place by default: the layout is the units, the range is the current unit', async () => {
+    const { trainer } = setup({}, { lang: 'en' });
+    trainer.start();
+    await flush();
+    const r = trainer.state.reading;
+    expect(r.placement).toBe('inplace');
+    expect(r.surround).toBe('dim');
+    expect(r.focusLetter).toBe(false);
+    expect(r.layout.map((u) => u.text).slice(0, 3)).toEqual(['Mia', 'sold', '12']);
+    expect(r.range).toBeNull();
+    trainer.play();
+    expect(trainer.state.reading.range).toEqual([0, 1]);
+  });
+
+  it('N words in place: one span per unit', async () => {
+    const { trainer } = setup({}, { lang: 'en', unit: { kind: 'words', n: 3 } });
+    trainer.start();
+    await flush();
+    expect(trainer.state.reading.layout[0]?.text).toBe('Mia sold 12');
+    trainer.play();
+    expect(trainer.state.reading.range).toEqual([0, 1]);
+  });
+
+  it('centered: the focus letter for one English word at a time, as before', async () => {
+    const { trainer } = setup({}, { lang: 'en', placement: 'center', surround: 'hidden' });
+    trainer.start();
+    await flush();
+    expect(trainer.state.reading).toMatchObject({
+      placement: 'center',
+      surround: 'hidden',
+      focusLetter: true,
+    });
+    trainer.play();
+    expect(trainer.state.reading.unit?.text).toBe('Mia');
+  });
+
+  it('1 line: waits for the layout, then plays the lines; a new layout keeps the place', async () => {
+    const { trainer, clock } = setup({}, { lang: 'en', unit: { kind: 'line', n: 1 } });
+    trainer.start();
+    await flush();
+    const r = trainer.state.reading;
+    expect(r.lineUnits).toBe(true);
+    expect(r.layout).toHaveLength(13); // one span per word
+    trainer.play(); // no lines yet
+    expect(trainer.state.reading.state).toBe('idle');
+
+    // "Mia sold 12 lanterns | on Monday. Tom bought | 3 red lamps on Friday."
+    trainer.setLines([0, 4, 8]);
+    expect(trainer.state.reading.total).toBe(3);
+    trainer.play();
+    expect(trainer.state.reading.unit?.text).toBe('Mia sold 12 lanterns');
+    expect(trainer.state.reading.range).toEqual([0, 4]);
+    while (trainer.state.reading.index < 1) clock.run(16);
+    expect(trainer.state.reading.range).toEqual([4, 8]);
+
+    // resized: 2 words per line. The line with the first word of the current one is shown.
+    trainer.setLines([0, 2, 4, 6, 8, 10, 12]);
+    expect(trainer.state.reading.total).toBe(7);
+    expect(trainer.state.reading.index).toBe(2);
+    expect(trainer.state.reading.range).toEqual([4, 6]);
+    expect(trainer.state.reading.state).toBe('playing');
+    clock.run(60_000);
+    await flush(40);
+    expect(trainer.state.screen).toBe('questions');
+  });
+
+  it('1 line is not available centered: it falls back to one word', () => {
+    const { trainer } = setup({}, { unit: { kind: 'line', n: 1 } });
+    expect(trainer.state.settings.unit.kind).toBe('line');
+    trainer.updateSettings({ placement: 'center' });
+    expect(trainer.state.settings.unit).toEqual(DEFAULT_SETTINGS.unit);
+  });
+});

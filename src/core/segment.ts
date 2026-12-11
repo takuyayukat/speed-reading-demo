@@ -43,7 +43,8 @@ export function readingUnits(text: string, lang: string): string[] {
 /**
  * What one display unit holds (§4.1). "N words" means N words / phrases (no-space languages:
  * BudouX phrases or Intl.Segmenter words); "N chars" means at least N characters, extended to
- * the next word / phrase boundary. "line" needs the rendered layout and is built in P1-c.
+ * the next word / phrase boundary. "line" needs the rendered layout: the words are laid out and
+ * joined per rendered line with toLineUnits.
  */
 export type UnitSpec =
   | { kind: 'words'; n: number }
@@ -61,8 +62,44 @@ export interface DisplayUnit {
   wordCount: number;
   /** Graphemes without punctuation, symbols and spaces. */
   charCount: number;
-  /** Set for "line" units (P1-c). */
+  /** Set for "line" units (toLineUnits). */
   lineIndex?: number;
+}
+
+/** Line starts sorted, without duplicates or indices out of [1, count); 0 first. [] if count 0. */
+export function validLineStarts(starts: readonly number[], count: number): number[] {
+  if (count <= 0) return [];
+  const inner = starts.filter((s) => Number.isInteger(s) && s > 0 && s < count);
+  return [...new Set([0, ...inner])].sort((a, b) => a - b);
+}
+
+/**
+ * "1 line" units (§4.1 / §4.3): the 1-word units `words` joined per rendered line. `starts` are
+ * the index of the first word of each line (from the layout, ui/placement/lines); invalid or
+ * duplicate starts are ignored and the first line always starts at 0. A line takes the pause of
+ * its last word and the sentence / paragraph of its first word ("back" goes by them).
+ */
+export function toLineUnits(
+  words: readonly DisplayUnit[],
+  starts: readonly number[],
+  lang: string,
+): DisplayUnit[] {
+  const sep = usesSpaces(safeLang(lang)) ? ' ' : '';
+  const valid = validLineStarts(starts, words.length);
+  return valid.map((start, lineIndex) => {
+    const part = words.slice(start, valid[lineIndex + 1] ?? words.length);
+    const first = part[0] as DisplayUnit;
+    const last = part.at(-1) as DisplayUnit;
+    return {
+      text: part.map((w) => w.text).join(sep),
+      pauseFactor: last.pauseFactor,
+      paragraphIndex: first.paragraphIndex,
+      sentenceIndex: first.sentenceIndex,
+      wordCount: part.reduce((s, w) => s + w.wordCount, 0),
+      charCount: part.reduce((s, w) => s + w.charCount, 0),
+      lineIndex,
+    };
+  });
 }
 
 /** Pause multipliers (§4.2). The punctuation factors do not stack; the long-word one multiplies. */
@@ -158,7 +195,7 @@ export function toDisplayUnits(
   unit: UnitSpec,
 ): DisplayUnit[] {
   if (unit.kind === 'line') {
-    throw new Error('The "line" unit needs the rendered layout (P1-c)');
+    throw new Error('The "line" unit needs the rendered layout (use toLineUnits)');
   }
   if (!Number.isInteger(unit.n) || unit.n < 1) {
     throw new RangeError(`N must be a positive integer: ${unit.n}`);

@@ -1,7 +1,16 @@
 // Settings screen (design-speed-reading.md §2 / §6): language (supported languages detected at
-// run time), category, length, difficulty, display unit, speed, "generate everything first".
+// run time), category, length, difficulty, placement and surroundings, display unit, speed,
+// "generate everything first".
 
-import { UNIT_N, type UnitKind } from '../../app/settings';
+import {
+  PLACEMENTS,
+  type Placement,
+  SURROUNDS,
+  type Surround,
+  UNIT_KINDS,
+  UNIT_N,
+  type UnitKind,
+} from '../../app/settings';
 import type { TrainerState } from '../../app/trainer';
 import { CATEGORIES, DIFFICULTIES, LENGTHS } from '../../core/generate';
 import { MAX_SPEED, MIN_SPEED, type SpeedUnit, speedUnitOf } from '../../core/timing';
@@ -46,9 +55,11 @@ export function createSettingsScreen(ctx: ScreenContext): Screen {
   const category = select(CATEGORIES.map((c) => ({ value: c, label: t(`category.${c}`) })));
   const length = select(LENGTHS.map((l) => ({ value: l, label: t(`length.${l}`) })));
   const difficulty = select(DIFFICULTIES.map((d) => ({ value: d, label: t(`difficulty.${d}`) })));
-  const unitKind = select(
-    (['words', 'chars'] as const).map((k) => ({ value: k, label: t(`unit.${k}`) })),
-  );
+  const placement = select(PLACEMENTS.map((p) => ({ value: p, label: t(`placement.${p}`) })));
+  const surround = select(SURROUNDS.map((s) => ({ value: s, label: t(`surround.${s}`) })));
+  const surroundHint = h('p', { class: 'hint', text: t('settings.surroundHint') });
+  const unitKind = select(UNIT_KINDS.map((k) => ({ value: k, label: t(`unit.${k}`) })));
+  const lineOption = unitKind.querySelector<HTMLOptionElement>('option[value="line"]');
   const unitN = h('input', { type: 'number', step: '1', inputmode: 'numeric' });
   const speed = h('input', { type: 'number', step: '10', inputmode: 'numeric' });
   const speedLabel = h('label');
@@ -76,6 +87,12 @@ export function createSettingsScreen(ctx: ScreenContext): Screen {
     field(t('settings.category'), category),
     field(t('settings.length'), length),
     field(t('settings.difficulty'), difficulty),
+    h(
+      'div',
+      { class: 'field-row' },
+      field(t('settings.placement'), placement),
+      field(t('settings.surround'), surround, surroundHint),
+    ),
     h(
       'div',
       { class: 'field-row' },
@@ -108,6 +125,12 @@ export function createSettingsScreen(ctx: ScreenContext): Screen {
     trainer.updateSettings({
       difficulty: difficulty.value as TrainerState['settings']['difficulty'],
     }),
+  );
+  placement.addEventListener('change', () =>
+    trainer.updateSettings({ placement: placement.value as Placement }),
+  );
+  surround.addEventListener('change', () =>
+    trainer.updateSettings({ surround: surround.value as Surround }),
   );
   unitKind.addEventListener('change', () => {
     const kind = unitKind.value as UnitKind;
@@ -168,10 +191,17 @@ export function createSettingsScreen(ctx: ScreenContext): Screen {
       setValue(category, s.category);
       setValue(length, s.length);
       setValue(difficulty, s.difficulty);
+      setValue(placement, s.placement);
+      setValue(surround, s.surround);
+      const inPlace = s.placement === 'inplace';
+      // the surroundings and "1 line" need the in-place layout
+      surround.disabled = !inPlace;
+      if (lineOption) lineOption.disabled = !inPlace;
       setValue(unitKind, s.unit.kind);
       const range = UNIT_N[s.unit.kind];
       unitN.min = String(range.min);
       unitN.max = String(range.max);
+      unitN.disabled = s.unit.kind === 'line';
       setValue(unitN, String(s.unit.n));
       const su = speedUnit();
       setText(speedLabel, t('settings.speed', { unit: t(`speed.${su}`) }));

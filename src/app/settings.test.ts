@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SETTINGS,
   loadSettings,
+  normalizeSettings,
   parseSettings,
   resolveLang,
   SETTINGS_KEY,
@@ -61,8 +62,48 @@ describe('parseSettings', () => {
     expect(s.speed.cpm).toBe(100);
   });
 
-  it('rejects an unknown unit kind (the "line" unit is P1-c)', () => {
-    expect(parseSettings({ unit: { kind: 'line', n: 1 } }).unit).toEqual(DEFAULT_SETTINGS.unit);
+  it('rejects an unknown unit kind', () => {
+    expect(parseSettings({ unit: { kind: 'page', n: 1 } }).unit).toEqual(DEFAULT_SETTINGS.unit);
+  });
+
+  it('places in place with dimmed surroundings by default (§4.3, 2026-12-11)', () => {
+    expect(DEFAULT_SETTINGS.placement).toBe('inplace');
+    expect(DEFAULT_SETTINGS.surround).toBe('dim');
+  });
+
+  it('keeps older saved settings: no placement -> in place, other fields unchanged', () => {
+    const old = {
+      lang: 'ja',
+      category: 'story',
+      length: 'short',
+      difficulty: 'advanced',
+      unit: { kind: 'chars', n: 6 },
+      speed: { wpm: 400, cpm: 1572 },
+      generateAllFirst: true,
+    };
+    expect(parseSettings(old)).toEqual({ ...old, placement: 'inplace', surround: 'dim' });
+  });
+
+  it('keeps a valid placement / surround and replaces invalid ones', () => {
+    expect(parseSettings({ placement: 'center', surround: 'hidden' })).toMatchObject({
+      placement: 'center',
+      surround: 'hidden',
+    });
+    expect(parseSettings({ placement: 'random', surround: 'x' })).toMatchObject({
+      placement: 'inplace',
+      surround: 'dim',
+    });
+  });
+
+  it('accepts the "1 line" unit in place only (the centered display has no layout)', () => {
+    expect(parseSettings({ unit: { kind: 'line', n: 3 } }).unit).toEqual({ kind: 'line', n: 1 });
+    expect(parseSettings({ placement: 'center', unit: { kind: 'line', n: 1 } }).unit).toEqual(
+      DEFAULT_SETTINGS.unit,
+    );
+    expect(
+      normalizeSettings({ ...DEFAULT_SETTINGS, placement: 'center', unit: { kind: 'line', n: 1 } })
+        .unit,
+    ).toEqual(DEFAULT_SETTINGS.unit);
   });
 });
 

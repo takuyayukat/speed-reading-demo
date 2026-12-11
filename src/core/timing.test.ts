@@ -5,6 +5,7 @@ import {
   durationOf,
   MAX_SPEED,
   MIN_SPEED,
+  pauseScale,
   speedUnitOf,
   unitAmount,
 } from './timing';
@@ -60,6 +61,31 @@ describe('durationOf', () => {
 
   it('gives a unit without words (punctuation only) the time of one word', () => {
     expect(durationOf(unit(0, 0), 300, 'en')).toBe(200);
+  });
+});
+
+describe('pauseScale', () => {
+  it('is Σamount / Σ(amount x pauseFactor), so the pauses do not change the total time', () => {
+    // amounts 1, 2, 1 with factors 1, 2, 1 -> 4 / 6
+    expect(pauseScale([unit(1, 5), unit(2, 9, 2), unit(1, 3)], 'en')).toBeCloseTo(4 / 6);
+    // ja counts characters: 5 x 1 + 5 x 2.5 = 17.5 for 10 characters
+    expect(pauseScale([unit(1, 5), unit(1, 5, 2.5)], 'ja')).toBeCloseTo(10 / 17.5);
+  });
+
+  it('counts a unit without words as one (like durationOf) and is 1 without units', () => {
+    expect(pauseScale([unit(0, 0, 2), unit(1, 3)], 'en')).toBeCloseTo(2 / 3);
+    expect(pauseScale([], 'en')).toBe(1);
+  });
+
+  it('makes the durations add up to the amount at the set speed', () => {
+    const units = [unit(1, 5), unit(1, 4, 1.5), unit(2, 9, 2), unit(1, 3, 2.5)];
+    const scale = pauseScale(units, 'en');
+    const total = units.reduce((sum, u) => sum + durationOf(u, 300, 'en', scale), 0);
+    expect(total).toBeCloseTo((5 * 60000) / 300);
+    // the ratio between the units stays
+    expect(durationOf(units[3] ?? unit(1, 1), 300, 'en', scale)).toBeCloseTo(
+      2.5 * durationOf(units[0] ?? unit(1, 1), 300, 'en', scale),
+    );
   });
 });
 
