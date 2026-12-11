@@ -16,10 +16,15 @@ export interface InPlacePlacement {
   setSurround(mode: SurroundMode): void;
   /** Emphasizes the spans [start, end) and scrolls their line to about 1/3 of the viewport. */
   show(start: number, end: number): void;
+  /** Scrolls the current line back to about 1/3 (on resume: the reader may have scrolled away). */
+  recenter(): void;
   clear(): void;
   /** First span index of each rendered line (for "1 line" units; needs the element shown). */
   measureLines(): number[];
 }
+
+/** Zero-width space: a line break opportunity between units of no-space languages. */
+const BREAK = '​';
 
 const reducedMotion = (): boolean =>
   typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -48,7 +53,10 @@ export function createInPlacePlacement(): InPlacePlacement {
     render(units, lang) {
       if (units === rendered) return;
       rendered = units;
-      const sep = usesSpaces(lang) ? ' ' : '';
+      // no-space languages: the CSS keeps a phrase on one line (word-break: keep-all), so a
+      // zero-width space between the units is where a line may break (review S1). As text, not
+      // <wbr>: the passage is built with textContent only.
+      const sep = usesSpaces(lang) ? ' ' : BREAK;
       const paragraphs: HTMLParagraphElement[] = [];
       spans = units.map((u, i) => {
         const span = h('span', { class: 'iu', text: u.text });
@@ -56,7 +64,7 @@ export function createInPlacePlacement(): InPlacePlacement {
         if (!p) {
           p = h('p');
           paragraphs[u.paragraphIndex] = p;
-        } else if (sep && i > 0) {
+        } else if (i > 0) {
           p.append(sep);
         }
         p.append(span);
@@ -74,6 +82,11 @@ export function createInPlacePlacement(): InPlacePlacement {
       for (const s of current) s.classList.remove('current');
       current = spans.slice(start, end);
       for (const s of current) s.classList.add('current');
+      const first = current[0];
+      if (first) scrollTo(first);
+    },
+    recenter() {
+      scrolledTop = null;
       const first = current[0];
       if (first) scrollTo(first);
     },

@@ -99,18 +99,16 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
     stage.focus();
   }
 
-  // re-measure the lines when the width changes (§4.3)
-  let width = -1;
-  const resize =
-    typeof ResizeObserver === 'function'
-      ? new ResizeObserver((entries) => {
-          const w = entries.at(-1)?.contentRect.width ?? 0;
-          if (w === width) return;
-          width = w;
-          if (trainer.state.reading.state !== 'idle') measureLines();
-        })
-      : null;
+  // re-measure the lines when the text may have re-wrapped (§4.3): any size change of the passage
+  // (a new width, or a new height after a text-size change; review nit 4) and loaded web fonts.
+  // Unchanged lines are ignored by setLines.
+  const remeasure = (): void => {
+    if (trainer.state.reading.state !== 'idle') measureLines();
+  };
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(remeasure) : null;
   resize?.observe(inplace.element);
+  const fonts = typeof document.fonts === 'object' ? document.fonts : null;
+  fonts?.addEventListener('loadingdone', remeasure);
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (trainer.state.screen !== 'reading' || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -152,6 +150,7 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
 
   let shown = '';
   let wasIdle = true;
+  let lastState: TrainerState['reading']['state'] = 'idle';
 
   return {
     element,
@@ -195,7 +194,10 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
           shown = key;
           inplace.show(r.range[0], r.range[1]);
         }
+        // resumed: the reader may have scrolled away while paused (review nit 5)
+        if (lastState === 'paused' && r.state === 'playing') inplace.recenter();
       }
+      lastState = r.state;
       const paused = r.state === 'paused';
       stage.classList.toggle('paused', paused);
       setText(toggle, paused ? t('read.resume') : t('read.pause'));
@@ -211,6 +213,7 @@ export function createReadingScreen(ctx: ScreenContext): Screen {
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       resize?.disconnect();
+      fonts?.removeEventListener('loadingdone', remeasure);
     },
   };
 }

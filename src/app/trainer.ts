@@ -17,7 +17,13 @@ import {
   type PipelineStats,
   type StageEvent,
 } from '../core/pipeline';
-import { createPlayer, type FrameClock, type Player, type PlayerState } from '../core/player';
+import {
+  createPlayer,
+  type FrameClock,
+  type Player,
+  type PlayerState,
+  SPEED_STEP,
+} from '../core/player';
 import { type ScoreResult, score } from '../core/score';
 import {
   type DisplayUnit,
@@ -557,7 +563,21 @@ export function createTrainer(deps: TrainerDeps): Trainer {
       if (state.screen === 'reading') player?.back();
     },
     adjustSpeed(direction) {
-      if (state.screen === 'reading') player?.adjustSpeed(direction);
+      if (state.screen !== 'reading') return;
+      if (player) {
+        player.adjustSpeed(direction);
+        return;
+      }
+      // "1 line" before the layout is known: no player yet, but ↑↓ work as in the other modes
+      // (review nit 2); the player is created with the saved speed
+      const lang = state.lang;
+      const r = state.reading;
+      const next = clampSpeed(Math.round(r.speed * (1 + direction * SPEED_STEP)), lang);
+      if (next === r.speed) return;
+      r.speed = next;
+      state.settings.speed[speedUnitOf(lang)] = next;
+      persist();
+      emit();
     },
     answer(question, choice) {
       if (state.questions.status !== 'ready') return;

@@ -226,8 +226,33 @@ async function inPlaceState(page: Page) {
     background: spans
       .filter((s) => s.classList.contains('current'))
       .map((s) => getComputedStyle(s).backgroundColor),
+    /** visibility of the spans that are not current */
+    othersVisibility: [
+      ...new Set(
+        spans
+          .filter((s) => !s.classList.contains('current'))
+          .map((s) => getComputedStyle(s).visibility),
+      ),
+    ],
   }));
 }
+
+/** Top of each unit span's line boxes (more than one: the span is broken across lines). */
+async function spanTops(page: Page): Promise<number[][]> {
+  return page
+    .locator('.inplace .iu')
+    .evaluateAll((spans) =>
+      spans.map((s) => Array.from(s.getClientRects(), (r) => Math.round(r.top))),
+    );
+}
+
+const PASSAGE_JA = {
+  title: 'ランプの店',
+  paragraphs: [
+    'ミラはヴァルンホルトという港町で小さなランプの店を開いた。最初の月曜日には、青いランプを十二個も売ることができた。',
+    '弟のトビンは店の看板を丁寧に描いた。金曜日は嵐が近づいていたので、店はいつもより早く閉まった。',
+  ],
+};
 
 test('in place (default): settings -> generation -> reading -> answers -> result', async ({
   page,
@@ -236,11 +261,22 @@ test('in place (default): settings -> generation -> reading -> answers -> result
   await startExercise(page);
   const reading = page.locator('.screen-reading');
   await page.clock.pauseAt(new Date(START.getTime() + 120_000));
-  await page.getByRole('button', { name: '読み始める' }).click();
+  // started from the keyboard: the stage gets :focus-visible
+  await expect(page.getByRole('button', { name: '読み始める' })).toBeFocused();
+  await page.keyboard.press('Space');
 
   // the whole passage is laid out as paragraphs, one span per word, marked with its language
   const stage = reading.locator('.inplace-stage');
   await expect(stage).toBeFocused();
+  // the focus is shown by a bar at the side, not a frame around the whole passage (review nit 7)
+  const focusStyle = await stage.evaluate((el) => ({
+    visible: el.matches(':focus-visible'),
+    outline: getComputedStyle(el).outlineStyle,
+    shadow: getComputedStyle(el).boxShadow,
+  }));
+  expect(focusStyle.visible).toBe(true);
+  expect(focusStyle.outline).toBe('none');
+  expect(focusStyle.shadow).not.toBe('none');
   await expect(stage).toHaveAttribute('lang', 'en');
   await expect(stage.locator('p')).toHaveCount(2);
   await expect(stage.locator('p')).toHaveText(PASSAGE.paragraphs);
@@ -302,10 +338,13 @@ test('in place: invisible surroundings and 1-line units', async ({ page }) => {
 
   const stage = page.locator('.inplace-stage');
   const s = await inPlaceState(page);
-  // the first rendered line: several words, all on the same y; the rest is invisible
+  // the first rendered line: several words, all on the same y; the rest is invisible, also to
+  // find in page, selection and screen readers (visibility: hidden; review nit 6)
   expect(s.current.length).toBeGreaterThan(1);
   expect(s.currentOpacity.every((o) => o === 1)).toBe(true);
-  expect(s.opacities.filter((o) => o === 0)).toHaveLength(s.opacities.length - s.current.length);
+  expect(s.othersVisibility).toEqual(['hidden']);
+  await expect(stage.getByText('storm.', { exact: true })).toBeHidden();
+  await expect(stage.getByText(s.current[0] ?? '', { exact: true }).first()).toBeVisible();
   const tops = await stage
     .locator('.iu')
     .evaluateAll((spans) => spans.map((sp) => Math.round(sp.getBoundingClientRect().top)));
@@ -318,8 +357,96 @@ test('in place: invisible surroundings and 1-line units', async ({ page }) => {
   await expect
     .poll(async () => (await inPlaceState(page)).current.length)
     .toBeGreaterThan(s.current.length);
+  // re-wrapped without a width change (larger text): measured again too (review nit 4)
+  const wide = (await inPlaceState(page)).current.length;
+  // (CSSOM: the CSP blocks inline <style>)
+  await page.locator('.inplace').evaluate((el: HTMLElement) => {
+    el.style.fontSize = '2.6rem';
+  });
+  await expect.poll(async () => (await inPlaceState(page)).current.length).toBeLessThan(wide);
   await page.clock.runFor(60_000);
   await expect(page.getByRole('heading', { name: '問題' })).toBeVisible();
+});
+
+test('in place, Japanese at a narrow width: phrases are never broken across lines (review S1)', async ({
+  page,
+}) => {
+  await withFakeLM(page, { passage: PASSAGE_JA });
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.clock.install({ time: START });
+  await page.goto('./');
+  await page.getByLabel('文章の言語').selectOption({ label: '日本語' });
+  await page.getByLabel('表示単位').selectOption({ label: '1 行（元の位置のみ）' });
+  await page.getByRole('button', { name: '文章を作って始める' }).click();
+  await page.clock.pauseAt(new Date(START.getTime() + 120_000));
+  await page.getByRole('button', { name: '読み始める' }).click();
+
+  const stage = page.locator('.inplace-stage');
+  await expect(stage).toHaveAttribute('lang', 'ja');
+  // the text is still the passage (break opportunities add no visible characters)
+  const texts = await stage
+    .locator('p')
+    .evaluateAll((ps) => ps.map((p) => (p.textContent ?? '').replaceAll('​', '')));
+  expect(texts).toEqual(PASSAGE_JA.paragraphs);
+  const tops = await spanTops(page);
+  // every phrase is on one line, and there are several lines
+  expect(tops.filter((t) => t.length !== 1)).toEqual([]);
+  expect(new Set(tops.map((t) => t[0])).size).toBeGreaterThan(4);
+
+  // each "line" unit is exactly one rendered line: the same top, and the next span is lower
+  const currentSpans = () =>
+    stage
+      .locator('.iu')
+      .evaluateAll((spans) =>
+        spans.flatMap((s, i) => (s.classList.contains('current') ? [i] : [])),
+      );
+  for (let line = 0; line < 3; line += 1) {
+    const current = await currentSpans();
+    expect(current.length).toBeGreaterThan(0);
+    const lineTops = new Set(current.map((i) => tops[i]?.[0]));
+    expect(lineTops.size).toBe(1);
+    const next = (current.at(-1) ?? 0) + 1;
+    if (next < tops.length)
+      expect(tops[next]?.[0]).toBeGreaterThan(tops[current[0] ?? 0]?.[0] ?? 0);
+    // fake time in small steps until the next line is shown
+    const before = current.join();
+    for (let step = 0; step < 100 && (await currentSpans()).join() === before; step += 1) {
+      await page.clock.runFor(100);
+    }
+    expect((await currentSpans()).join()).not.toBe(before);
+  }
+});
+
+test('in place: auto-scroll keeps the line at 1/3 and comes back on resume (review nit 5)', async ({
+  page,
+}) => {
+  const long = {
+    ...PASSAGE,
+    paragraphs: Array.from({ length: 8 }, (_, i) => PASSAGE.paragraphs[i % 2] ?? ''),
+  };
+  await withFakeLM(page, { passage: long });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 700, height: 420 });
+  await startExercise(page);
+  await page.clock.pauseAt(new Date(START.getTime() + 120_000));
+  await page.getByRole('button', { name: '読み始める' }).click();
+  const lineAt = () =>
+    page
+      .locator('.inplace .iu.current')
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().top / window.innerHeight);
+  await page.clock.runFor(15_000);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  expect(Math.abs((await lineAt()) - 1 / 3)).toBeLessThan(0.1);
+
+  // the reader scrolls away while paused; resuming brings the current line back
+  await page.keyboard.press('Space');
+  await expect(page.locator('.read-state')).toHaveText('一時停止中');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.keyboard.press('Space');
+  await expect(page.locator('.read-state')).toHaveText('');
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  expect(Math.abs((await lineAt()) - 1 / 3)).toBeLessThan(0.1);
 });
 
 test('the "1 line" unit is only offered in place; centered falls back to one word', async ({

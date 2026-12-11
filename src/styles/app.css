@@ -208,9 +208,10 @@ input[type="number"] {
   margin: 1rem 0 0.5rem;
 }
 
+/* a bar at the side, not a frame around the whole passage while reading (review nit 7) */
 .inplace-stage:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
+  outline: none;
+  box-shadow: -0.6rem 0 0 -0.35rem var(--accent);
 }
 
 .inplace {
@@ -218,6 +219,11 @@ input[type="number"] {
   max-width: 40em;
   font-size: 1.3rem;
   line-height: 1.9;
+  /* a unit never breaks inside itself (Japanese phrases included): lines break at the spaces or
+     the zero-width spaces between the units (review S1). A unit wider than the line still
+     breaks rather than overflowing. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .inplace p {
@@ -228,8 +234,10 @@ input[type="number"] {
   opacity: var(--inplace-dim);
 }
 
-.inplace.surround-hidden .iu {
-  opacity: 0;
+/* invisible: the layout is kept, and the text is also kept out of find in page, selection and
+   screen readers (visibility, not opacity; review nit 6) */
+.inplace.surround-hidden .iu:not(.current) {
+  visibility: hidden;
 }
 
 .inplace .iu.current {

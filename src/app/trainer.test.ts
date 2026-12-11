@@ -594,6 +594,22 @@ describe('trainer: placement (§4.3, 2026-12-11)', () => {
     expect(trainer.state.screen).toBe('questions');
   });
 
+  it('1 line: ↑↓ change the speed before the layout is known (review nit 2)', async () => {
+    const { trainer, store } = setup({}, { lang: 'en', unit: { kind: 'line', n: 1 } });
+    trainer.start();
+    await flush();
+    trainer.adjustSpeed(1);
+    expect(trainer.state.reading.speed).toBe(275);
+    expect(JSON.parse(store.data.get(SETTINGS_KEY) ?? '{}').speed.wpm).toBe(275);
+    trainer.adjustSpeed(-1);
+    trainer.adjustSpeed(-1);
+    expect(trainer.state.reading.speed).toBe(223); // 275 -> 248 -> 223
+    trainer.setLines([0, 4, 8]);
+    expect(trainer.state.reading.speed).toBe(223);
+    trainer.adjustSpeed(1);
+    expect(trainer.state.reading.speed).toBe(245);
+  });
+
   it('1 line is not available centered: it falls back to one word', () => {
     const { trainer } = setup({}, { unit: { kind: 'line', n: 1 } });
     expect(trainer.state.settings.unit.kind).toBe('line');
