@@ -21,7 +21,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "budoux": "0.10.5"
+    "budoux": "0.11.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
